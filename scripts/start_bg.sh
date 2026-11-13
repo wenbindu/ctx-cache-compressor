@@ -39,9 +39,9 @@ if [[ -z "${ENV_FILE}" ]]; then
 fi
 
 if [[ -n "${ENV_FILE}" ]]; then
-  nohup bash -lc "cd '${ROOT_DIR}' && source scripts/source_env.sh '${ENV_FILE}' && cargo +${RUSTUP_TOOLCHAIN} run" >"${LOG_FILE}" 2>&1 &
+  nohup bash -lc "cd '${ROOT_DIR}' && source scripts/source_env.sh '${ENV_FILE}' && cargo +${RUSTUP_TOOLCHAIN} run --locked --bin ctx-cache-compressor" >"${LOG_FILE}" 2>&1 &
 else
-  nohup bash -lc "cd '${ROOT_DIR}' && cargo +${RUSTUP_TOOLCHAIN} run" >"${LOG_FILE}" 2>&1 &
+  nohup bash -lc "cd '${ROOT_DIR}' && cargo +${RUSTUP_TOOLCHAIN} run --locked --bin ctx-cache-compressor" >"${LOG_FILE}" 2>&1 &
 fi
 pid="$!"
 echo "${pid}" >"${PID_FILE}"

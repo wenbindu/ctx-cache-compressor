@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tracing::{info, instrument, warn};
 
 use crate::{
@@ -26,6 +26,8 @@ pub struct CompressionScheduler {
     llm_timeout_seconds: u64,
     max_retries: u32,
     warn_on_failure: bool,
+    concurrency: Arc<Semaphore>,
+    outstanding: Arc<Semaphore>,
 }
 
 impl CompressionScheduler {
@@ -37,6 +39,29 @@ impl CompressionScheduler {
         max_retries: u32,
         warn_on_failure: bool,
     ) -> Self {
+        Self::with_limits(
+            compressor,
+            every_n_turns,
+            keep_recent_turns,
+            llm_timeout_seconds,
+            max_retries,
+            warn_on_failure,
+            4,
+            32,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_limits(
+        compressor: Arc<Compressor>,
+        every_n_turns: u32,
+        keep_recent_turns: u32,
+        llm_timeout_seconds: u64,
+        max_retries: u32,
+        warn_on_failure: bool,
+        max_concurrent_jobs: usize,
+        max_queued_jobs: usize,
+    ) -> Self {
         Self {
             compressor,
             every_n_turns: every_n_turns.max(1),
@@ -44,20 +69,32 @@ impl CompressionScheduler {
             llm_timeout_seconds,
             max_retries,
             warn_on_failure,
+            concurrency: Arc::new(Semaphore::new(max_concurrent_jobs.max(1))),
+            outstanding: Arc::new(Semaphore::new(
+                max_concurrent_jobs.max(1).saturating_add(max_queued_jobs),
+            )),
         }
     }
 
-    pub fn schedule(&self, session: Arc<RwLock<Session>>, snapshot: CompressionSnapshot) {
+    pub fn schedule(&self, session: Arc<RwLock<Session>>, snapshot: CompressionSnapshot) -> bool {
+        let Ok(slot) = self.outstanding.clone().try_acquire_owned() else {
+            return false;
+        };
         let cloned = self.clone();
         tokio::spawn(async move {
+            let _slot = slot;
+            let Ok(_permit) = cloned.concurrency.clone().acquire_owned().await else {
+                return;
+            };
             cloned.compress_task(session, snapshot).await;
         });
+        true
     }
 
     #[instrument(skip(self, session, snapshot))]
     async fn compress_task(&self, session: Arc<RwLock<Session>>, snapshot: CompressionSnapshot) {
         let mut attempt = 0u32;
-        let total_attempts = self.max_retries + 1;
+        let total_attempts = self.max_retries.saturating_add(1);
         let timeout = Duration::from_secs(self.llm_timeout_seconds);
         let mut success: Option<CompressionOutcome> = None;
         let mut last_error: Option<AppError> = None;
@@ -78,7 +115,11 @@ impl CompressionScheduler {
                     break;
                 }
                 Ok(Err(err)) => {
+                    let permanent = matches!(err, AppError::UpstreamPermanent(_));
                     last_error = Some(err);
+                    if permanent {
+                        break;
+                    }
                 }
                 Err(_) => {
                     last_error = Some(AppError::Timeout(format!(
@@ -86,6 +127,9 @@ impl CompressionScheduler {
                         self.llm_timeout_seconds
                     )));
                 }
+            }
+            if attempt < total_attempts {
+                tokio::time::sleep(Duration::from_millis(100 * u64::from(attempt.min(10)))).await;
             }
         }
 
@@ -115,7 +159,19 @@ impl CompressionScheduler {
             let compressed_turns_delta = outcome.compressed_turns_delta;
             let evaluation = outcome.evaluation.clone();
             guard.last_compression_evaluation = Some(evaluation_snapshot(&evaluation));
-            guard.stable = outcome.new_stable;
+            // Active instructions may change while this history snapshot is compressed.
+            // Replace the snapshot's old instruction with the current one atomically.
+            let current_system = guard.active_system_prompt().cloned();
+            let mut new_stable = outcome.new_stable;
+            if new_stable.first().is_some_and(|m| {
+                m.role == crate::session::types::Role::System && !m.is_context_summary()
+            }) {
+                new_stable.remove(0);
+            }
+            if let Some(system) = current_system {
+                new_stable.insert(0, system);
+            }
+            guard.stable = new_stable;
             let drained_pending: Vec<_> = guard.pending.drain(..).collect();
             guard.stable.extend(drained_pending);
             guard.stable_revision = guard.stable_revision.saturating_add(1);

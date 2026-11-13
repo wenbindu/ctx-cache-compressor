@@ -140,7 +140,7 @@ impl Compressor {
         validate_summary_quality(
             &summary,
             summary.chars().count(),
-            compressed_region_char_count,
+            compression_input_char_count(&prompt_messages)?,
         )?;
         let summary_message = Message::system_summary(summary);
         let summary_char_count = summary_message.estimated_compression_visible_char_len();

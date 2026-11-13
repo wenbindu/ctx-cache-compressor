@@ -1,177 +1,82 @@
-# Project Overview
+# Architecture and product boundary
 
 [中文版本](./project-overview.zh-CN.md)
 
-This document is the high-level map for understanding `ctx-cache-compressor` as a project, not just as a codebase.
+## Decision
 
-## 1. Product Boundary
+Keep the product as a **stateful context tool**, not a chat server. Session IDs, TTL, incremental append, fetch, and asynchronous compaction justify stateful storage. A separate stateless `compress(messages)` endpoint could be added if a caller needs it, but is not necessary for this cache contract and is not implemented.
 
-The core product is:
+The evolution is deliberate: Rust-embedded HTML → separate Bun Playground → no chat orchestration in Rust. Lua is a protocol extension point, not a new agent runtime.
 
-`session-scoped context cache + asynchronous history compression`
+```text
+Application / local Playground
+  ├─ append, fetch, compact ──► Rust context service
+  │                              └─ bounded compression scheduler
+  │                                  └─ compression profile + Lua → model
+  └─ chat profile + Lua → streaming model
+       └─ completed assistant + expected_version → Rust append
+```
 
-The service accepts messages over time, detects safe turn boundaries, compresses older turns in the background, and returns a merged context view that downstream applications can continue to use for inference.
+An application can use any chat SDK without Lua. Lua chat adapters are the Playground's example integration, not a prerequisite for using the core.
 
-Another useful shorthand is:
+## Ownership
 
-`Redis-like context cache + compressor`
+| Concern | Owner |
+| --- | --- |
+| Message schema, sequence validation, session limits and TTL | Rust session service |
+| Current instructions, context versions, stable/pending consistency | Rust session service |
+| Compression selection, instruction prompt, retries, safe replacement | Rust compressor |
+| Vendor payload/auth-header mapping and response/event mapping | Operator-installed Lua |
+| HTTP, secret lookup, redirects policy, size/deadline limits | Rust or Bun host |
+| Chat prompt design, streaming UI, tool execution, chat retries | Application / local Playground |
 
-The core product is not “chat completion”. Chat completion is only included through the demo helper route.
+Keep chat billing/routing, agents, plugins with arbitrary I/O, tool execution, and UI out of Rust. Do not add an Nginx-style worker process architecture just for resemblance. Borrow the useful operational properties: a small native service, explicit configuration, validation before starting, reloadable extension files, non-root packaging, bounded background work, and observable state.
 
-## 2. Project Layers
+## Session consistency
 
-### Layer A: Core Compression Service
+`stable` holds the current instruction, optional summary, and uncompressed history; `pending` receives messages while a snapshot is being compressed. Fetch always returns both, without waiting for the model.
 
-Responsible for:
+A completed turn is `user → assistant`, or `user → assistant(tool_calls) → tool results → … → final assistant`. New user turns may arrive while compression is running, but only a completed stable snapshot is selected.
 
-- storing messages in memory
-- validating role transitions
-- detecting completed turns
-- deciding when compression may run
-- scheduling compression asynchronously
-- returning the current merged context
+Three distinct versions avoid unnecessary conflicts:
 
-Key modules:
+- `stable_revision`: internal historical representation guard against stale compaction commits.
+- `context_version`: UUID for logical appends/instruction updates; the external compare-and-set token. Compression alone does not change it.
+- `instruction_revision`: monotonically increasing current-instruction revision for inspection.
 
-- `src/session/`
-- `src/compression/`
-- `src/llm/`
+A new user append and its optional instruction replacement are validated/committed under one session lock. Compression excludes the live instruction and, when committing, reattaches the **current** instruction, not the snapshot copy. Changing instructions therefore neither aborts useful history compaction nor resurrects old instructions.
 
-### Layer B: Demo Runtime Layer
+Omitted/null `system_prompt` retains current instructions; empty string clears them. Historical instruction versions are not retained. If old roles/policies need to remain auditable or task semantics must reset, the application must archive them separately or start a new session. A changed system prompt does not erase prior history.
 
-Responsible for:
+## Compression semantics
 
-- runtime config inspection and patching
-- convenience chat flow for demos
-- exposing a simpler playground-oriented surface
+The compressor combines previous summary + older completed dialogue, retains recent turns verbatim, and replaces history only after successful validation. Previous summaries are included in the compression-size denominator; a large prior summary is not unfairly compared only to a tiny new delta.
 
-Key modules:
+The compression prompt explicitly treats serialized history as data, prioritizes later corrections and the final user goal, and excludes provider reasoning metadata. Current system instructions are not passed as summarizable history. This is a quality heuristic, not a proof against prompt injection or semantic loss. Generated summaries still use the existing `[CONTEXT SUMMARY]` system-message representation; applications must treat that text as derived, untrusted history, not new authority.
 
-- `src/runtime.rs`
-- `src/api/handlers/demo.rs`
+A queued job owns a snapshot and a capacity permit. Active model calls are separately limited. If the automatic queue is full, append succeeds and retries scheduling at a later completed turn. Explicit compaction instead reports 503. A failed job merges pending messages back and releases its flags/permits. Each retry is a new model invocation and may observe a newer valid provider profile.
 
-### Layer C: Demo UIs
+## Streaming and concurrency
 
-Responsible for:
+Only the Bun client calls a chat model. HTTP SSE framing, fragmented UTF-8, multiline data, tool argument assembly, finish reasons, and cancellation live outside Rust. A complete validated response is conditionally appended with the fetched context version.
 
-- making the service observable
-- showing context growth and compression behavior
-- offering lightweight operator controls
+The Playground bounds simultaneous streams, applies one-stream-per-session coordination within that process, and does not auto-retry an already-emitted stream. External clients are coordinated by compare-and-set, not that local lock. A dropped connection after commit is ambiguous: re-fetch before continuation. The contract is stale-write protection, not exactly-once request replay or a durable transaction across two services.
 
-Key files:
+## Code map
 
-- `static/ctx-cache-compressor-playground.html`
-- `static/dashboard.html`
-- `static/playground-example.html`
+- `src/session/`: canonical message types, validation, turn parsing, TTL store.
+- `src/api/`: sessions, append, fetch, compact, health/info only.
+- `src/compression/`: prompt, plan, scheduler, replacement and diagnostics.
+- `src/llm/`: compression trait, restricted Lua runtime, pooled HTTP transport.
+- `adapters/`, `providers/`: shared Lua scripts and independent JSON profiles.
+- `playground/src/chat*.ts`, `lua-adapter.ts`, `sse.ts`: example client orchestration and streaming.
+- `playground/src/main.ts`: Vanilla TypeScript debugging UI.
+- `service.sh`, Dockerfile, release scripts: development and production lifecycle.
 
-## 3. The Most Important Internal Model
+## Limits and release gates
 
-Each session is split into:
+This implementation is single-process and in-memory: restarts lose sessions, replicas do not share state, and SIGTERM drains HTTP connections but does not persist/drain every queued compression job. Session byte limits are admission checks, not precise process heap accounting; no aggregate maxmemory/eviction policy exists. Token counts are character estimates, not provider tokenizer results. There is no tenant authentication, durable idempotency, true compression-quality score, or hardened arbitrary-code sandbox.
 
-- `stable`: confirmed current context
-- `pending`: messages appended while compression is in flight
+Before public production exposure: enforce authentication/network isolation; size memory and queue limits under load; evaluate factual retention, latest-goal precedence, tool-result fidelity, and injection handling with the intended model; test the container and deployment shutdown behavior. Do not interpret a shorter summary or passing mock tests as evidence of factual accuracy.
 
-The invariant is:
-
-`full context = stable + pending`
-
-That design allows:
-
-- non-blocking `append`
-- non-blocking `fetch`
-- background compression without losing in-flight messages
-
-Operationally:
-
-- normal appends go into `stable`
-- when compression starts, it takes a snapshot of `stable` and marks the session as compressing
-- appends during compression go into `pending`
-- fetch always returns `stable + pending`
-- on compression success, the service replaces the old `stable` snapshot with `[summary] + recent raw turns`, then drains `pending` into `stable`
-- on compression failure, the service keeps the old `stable` and drains `pending` into it
-- if `stable` changes while a background compression task is running, the stale compression result is discarded before it can overwrite newer state
-
-The fetch API returns the complete canonical context at every moment:
-
-- before compression: raw detailed turns
-- during compression: the old raw `stable` snapshot plus detailed `pending` messages
-- after successful compression: `[CONTEXT SUMMARY]` for older turns plus recent and pending detailed messages
-- after failed or discarded compression: the previous detailed `stable` plus merged detailed `pending`
-
-## 4. Route Groups
-
-### Core routes
-
-- `POST /sessions`
-- `GET /sessions`
-- `DELETE /sessions/{session_id}`
-- `POST /sessions/{session_id}/messages`
-- `GET /sessions/{session_id}/context`
-- `GET /health`
-
-### Demo routes
-
-- `GET /demo/config`
-- `PATCH /demo/config`
-- `POST /demo/chat`
-- `POST /demo/tool-call`
-- `POST /demo/complete`
-
-### UI routes
-
-- `/compressor`
-- `/ex/dashboard`
-- `/ex/playground`
-
-Demo and UI routes are controlled by `server.enable_demo_routes` in the
-compatibility binary. Production deployments should usually run
-`ctx-cache-compressor-api`, which exposes only the core API.
-`/demo/tool-call` accepts an OpenAI-compatible `tools` array for playground tool
-simulation. `/demo/complete` continues after a manual tool result has already
-been appended.
-
-Deployable entrypoints:
-
-- `ctx-cache-compressor`: compatibility service, core API plus optional demo/UI
-- `ctx-cache-compressor-api`: production API-only service
-- `ctx-cache-compressor-demo`: local demo/display service
-
-## 5. Recommended Mental Model
-
-If you are integrating `ctx-cache-compressor` into another app, think about it like this:
-
-1. your application owns the product behavior and final model response
-2. `ctx-cache-compressor` owns conversation state and compression
-
-That means the cleanest production flow is:
-
-1. append user message
-2. fetch current context
-3. call your own LLM with that context
-4. append assistant message
-
-## 6. Current Open-Source Readiness
-
-The repository is already strong in these areas:
-
-- working implementation
-- strong integration coverage
-- deploy and packaging helpers
-- multiple demo pages
-- operator-facing documentation
-
-The main gaps to close before wider open-source adoption are:
-
-- license selection and repository metadata
-- API versioning guidance
-- benchmark reporting
-- example integrations from external apps
-
-## 7. Documentation Guide
-
-Start here:
-
-- [README](../README.md)
-- [API & Observability Map](./api-observability-map.md)
-
-Use this document when you need the conceptual map of the whole project.
+See [Lua ABI](./lua-adapters.md) and [deployment](./release.md).

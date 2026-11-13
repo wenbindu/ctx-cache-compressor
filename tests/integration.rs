@@ -1,10 +1,7 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -14,21 +11,14 @@ use axum::{
     Router,
 };
 use ctx_cache_compressor::{
-    api::{
-        routes::{build_api_router, build_demo_router, build_router},
-        AppState,
-    },
+    api::{routes::build_router, AppState},
     compression::{compressor::Compressor, scheduler::CompressionScheduler},
     config::{
         AppConfig, CompressionConfig, CompressionPromptConfig, LlmConfig, ServerConfig,
         TokenEstimationConfig,
     },
     error::{AppError, AppResult},
-    llm::{
-        client::{ChatLlm, CompressionLlm},
-        types::{ChatMessage, ChatMessageResponse, ToolSpec},
-    },
-    runtime::DemoRuntimeConfig,
+    llm::client::CompressionLlm,
     session::{
         store::SessionStore,
         types::{Message, MessageContent, Role, SessionTraceKind, ToolCall, ToolFunction},
@@ -36,13 +26,12 @@ use ctx_cache_compressor::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use tokio::{sync::RwLock, task::JoinSet, time::sleep};
+use tokio::{task::JoinSet, time::sleep};
 use tower::ServiceExt;
 
 #[derive(Clone)]
 enum MockOutcome {
     Success(String),
-    ToolCalls(Vec<ToolCall>),
     Error(String),
 }
 
@@ -50,11 +39,6 @@ enum MockOutcome {
 struct MockLlm {
     delay: Duration,
     outcome: MockOutcome,
-}
-
-#[derive(Clone)]
-struct ReasoningToolLlm {
-    saw_reasoning_content: Arc<AtomicBool>,
 }
 
 impl CompressionLlm for MockLlm {
@@ -70,118 +54,8 @@ impl CompressionLlm for MockLlm {
 
             match &self.outcome {
                 MockOutcome::Success(text) => Ok(text.clone()),
-                MockOutcome::ToolCalls(_) => Err(AppError::Upstream(
-                    "mock outcome contains tool calls, not text".to_string(),
-                )),
                 MockOutcome::Error(err) => Err(AppError::Upstream(err.clone())),
             }
-        })
-    }
-}
-
-impl ChatLlm for MockLlm {
-    fn complete<'a>(
-        &'a self,
-        _messages: &'a [ctx_cache_compressor::llm::types::ChatMessage],
-    ) -> Pin<Box<dyn Future<Output = AppResult<ChatMessageResponse>> + Send + 'a>> {
-        Box::pin(async move {
-            if !self.delay.is_zero() {
-                sleep(self.delay).await;
-            }
-
-            match &self.outcome {
-                MockOutcome::Success(text) => Ok(ChatMessageResponse {
-                    content: Some(text.clone()),
-                    reasoning_content: None,
-                    tool_calls: None,
-                }),
-                MockOutcome::ToolCalls(_) => Err(AppError::Upstream(
-                    "mock outcome contains tool calls, not text".to_string(),
-                )),
-                MockOutcome::Error(err) => Err(AppError::Upstream(err.clone())),
-            }
-        })
-    }
-
-    fn complete_tool_call<'a>(
-        &'a self,
-        _messages: &'a [ctx_cache_compressor::llm::types::ChatMessage],
-        _tools: &'a [ToolSpec],
-    ) -> Pin<Box<dyn Future<Output = AppResult<ChatMessageResponse>> + Send + 'a>> {
-        Box::pin(async move {
-            if !self.delay.is_zero() {
-                sleep(self.delay).await;
-            }
-
-            match &self.outcome {
-                MockOutcome::Success(text) => Ok(ChatMessageResponse {
-                    content: Some(text.clone()),
-                    reasoning_content: None,
-                    tool_calls: None,
-                }),
-                MockOutcome::ToolCalls(calls) => Ok(ChatMessageResponse {
-                    content: None,
-                    reasoning_content: None,
-                    tool_calls: Some(calls.clone()),
-                }),
-                MockOutcome::Error(err) => Err(AppError::Upstream(err.clone())),
-            }
-        })
-    }
-}
-
-impl CompressionLlm for ReasoningToolLlm {
-    fn compress<'a>(
-        &'a self,
-        _system_prompt: &'a str,
-        _user_prompt: &'a str,
-    ) -> Pin<Box<dyn Future<Output = AppResult<String>> + Send + 'a>> {
-        Box::pin(async { Ok("summary".to_string()) })
-    }
-}
-
-impl ChatLlm for ReasoningToolLlm {
-    fn complete<'a>(
-        &'a self,
-        messages: &'a [ChatMessage],
-    ) -> Pin<Box<dyn Future<Output = AppResult<ChatMessageResponse>> + Send + 'a>> {
-        Box::pin(async move {
-            let saw_reasoning = messages.iter().any(|message| {
-                message.role == "assistant"
-                    && message
-                        .reasoning_content
-                        .as_deref()
-                        .is_some_and(|value| value == "reasoning required by provider")
-            });
-            self.saw_reasoning_content
-                .store(saw_reasoning, Ordering::SeqCst);
-
-            Ok(ChatMessageResponse {
-                content: Some("volume has been updated".to_string()),
-                reasoning_content: None,
-                tool_calls: None,
-            })
-        })
-    }
-
-    fn complete_tool_call<'a>(
-        &'a self,
-        _messages: &'a [ChatMessage],
-        _tools: &'a [ToolSpec],
-    ) -> Pin<Box<dyn Future<Output = AppResult<ChatMessageResponse>> + Send + 'a>> {
-        Box::pin(async {
-            Ok(ChatMessageResponse {
-                content: None,
-                reasoning_content: Some("reasoning required by provider".to_string()),
-                tool_calls: Some(vec![ToolCall {
-                    id: "call_reasoning_volume".to_string(),
-                    call_type: "function".to_string(),
-                    function: ToolFunction {
-                        name: "set_volume".to_string(),
-                        arguments: "{\"volume\":30,\"unit\":\"percent\"}".to_string(),
-                    },
-                }]),
-            })
         })
     }
 }
@@ -200,10 +74,13 @@ fn make_config(
             max_sessions: 20_000,
             session_ttl_seconds,
             session_cleanup_interval_seconds: 60,
-            enable_demo_routes: true,
+            max_session_bytes: 1024 * 1024,
             permissive_cors: true,
         },
         compression: CompressionConfig {
+            provider_file: None,
+            max_concurrent_jobs: 4,
+            max_queued_jobs: 32,
             every_n_turns,
             keep_recent_turns,
             llm_timeout_seconds,
@@ -222,12 +99,8 @@ fn make_config(
     })
 }
 
-fn make_config_with_server_flags(
-    enable_demo_routes: bool,
-    permissive_cors: bool,
-) -> Arc<AppConfig> {
+fn make_config_with_server_flags(permissive_cors: bool) -> Arc<AppConfig> {
     let mut config = (*make_config(5, 2, 2, 0, 3600)).clone();
-    config.server.enable_demo_routes = enable_demo_routes;
     config.server.permissive_cors = permissive_cors;
     Arc::new(config)
 }
@@ -240,59 +113,41 @@ fn make_config_with_max_sessions(max_sessions: usize) -> Arc<AppConfig> {
 
 fn build_test_app<L>(config: Arc<AppConfig>, llm: Arc<L>) -> (Router, Arc<SessionStore>)
 where
-    L: CompressionLlm + ChatLlm + 'static,
+    L: CompressionLlm + 'static,
 {
     let (state, store) = build_test_state(config, llm);
     (build_router(state), store)
 }
 
-fn build_test_api_app<L>(config: Arc<AppConfig>, llm: Arc<L>) -> (Router, Arc<SessionStore>)
-where
-    L: CompressionLlm + ChatLlm + 'static,
-{
-    let (state, store) = build_test_state(config, llm);
-    (build_api_router(state), store)
-}
-
-fn build_test_demo_app<L>(config: Arc<AppConfig>, llm: Arc<L>) -> (Router, Arc<SessionStore>)
-where
-    L: CompressionLlm + ChatLlm + 'static,
-{
-    let (state, store) = build_test_state(config, llm);
-    (build_demo_router(state), store)
-}
-
 fn build_test_state<L>(config: Arc<AppConfig>, llm: Arc<L>) -> (AppState, Arc<SessionStore>)
 where
-    L: CompressionLlm + ChatLlm + 'static,
+    L: CompressionLlm + 'static,
 {
-    let runtime = Arc::new(RwLock::new(DemoRuntimeConfig::from_app_config(&config)));
     let store = Arc::new(SessionStore::new(
         config.server.max_sessions,
         config.server.session_ttl_seconds,
     ));
 
     let compression_llm: Arc<dyn CompressionLlm> = llm.clone();
-    let chat_llm: Arc<dyn ChatLlm> = llm;
     let compressor = Arc::new(Compressor::new(
         compression_llm,
         config.compression.prompt.clone(),
     ));
-    let scheduler = Arc::new(CompressionScheduler::new(
+    let scheduler = Arc::new(CompressionScheduler::with_limits(
         compressor,
         config.compression.every_n_turns,
         config.compression.keep_recent_turns,
         config.compression.llm_timeout_seconds,
         config.compression.max_retries,
         config.compression.warn_on_failure,
+        config.compression.max_concurrent_jobs,
+        config.compression.max_queued_jobs,
     ));
 
     let state = AppState {
         config,
-        runtime,
         store: store.clone(),
         scheduler,
-        chat_llm,
     };
 
     (state, store)
@@ -1348,40 +1203,7 @@ async fn scenario_compression_error_path_with_retry_count_zero() {
 }
 
 #[tokio::test]
-async fn scenario_ex_dashboard_route_serves_three_column_shell() {
-    let config = make_config(5, 2, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::Success("hello from demo".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_text(&app, Method::GET, "/ex/dashboard").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Compression Preview Studio"));
-    assert!(body.contains("builder-layout"));
-    assert!(body.contains("trace-feed"));
-}
-
-#[tokio::test]
-async fn scenario_ex_playground_route_serves_livekit_inspired_shell() {
-    let config = make_config(5, 2, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::Success("hello from example".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_text(&app, Method::GET, "/ex/playground").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("LiveKit Playground Example"));
-    assert!(body.contains("ctx-cache-compressor Playground"));
-    assert!(body.contains("Agent Video"));
-    assert!(body.contains("Show video"));
-}
-
-#[tokio::test]
-async fn scenario_compressor_route_serves_chat_and_metrics_shell() {
+async fn scenario_rust_service_does_not_serve_playground_assets() {
     let config = make_config(5, 2, 2, 0, 3600);
     let llm = Arc::new(MockLlm {
         delay: Duration::ZERO,
@@ -1390,32 +1212,15 @@ async fn scenario_compressor_route_serves_chat_and_metrics_shell() {
     let (app, _store) = build_test_app(config, llm);
 
     let (status, body) = call_text(&app, Method::GET, "/compressor").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("ctx-cache-compressor Demo Console"));
-    assert!(body.contains("Conversation"));
-    assert!(body.contains("Observe"));
-    assert!(body.contains("Settings"));
-    assert!(body.contains("Compression Strategy"));
-    assert!(body.contains("Conversation Model"));
-    assert!(body.contains("Next Compression"));
-    assert!(body.contains("Current Session"));
-    assert!(body.contains("Session Cache"));
-    assert!(body.contains("Create Session"));
-    assert!(body.contains("Tool Result"));
-    assert!(body.contains("Tools / Tool Definition JSON"));
-    assert!(body.contains("/demo/tool-call"));
-    assert!(body.contains("/demo/complete"));
-    assert!(body.contains("set_volume"));
-    assert!(!body.contains("Tool-Call Sample"));
-    assert!(body.contains("EN"));
-    assert!(body.contains("中文"));
-    assert!(!body.contains("最近事件"));
-    assert!(!body.contains("最新摘要"));
-    assert!(!body.contains("系统提示词"));
-    assert!(!body.contains("发送消息前会同步到当前会话"));
-    assert!(!body.contains(
-        "这个页面专门用来演示 /demo/chat 如何驱动上下文增长，以及 ctx-cache-compressor 何时开始压缩。"
-    ));
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.is_empty());
+
+    let (root_status, root_body) = call_text(&app, Method::GET, "/").await;
+    assert_eq!(root_status, StatusCode::NOT_FOUND);
+    assert!(root_body.is_empty());
+
+    let (config_status, _) = call_json(&app, Method::GET, "/demo/config", None).await;
+    assert_eq!(config_status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1435,6 +1240,14 @@ async fn scenario_removed_legacy_page_routes_return_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.is_empty());
 
+    let (status, body) = call_text(&app, Method::GET, "/ex/dashboard").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.is_empty());
+
+    let (status, body) = call_text(&app, Method::GET, "/ex/playground").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.is_empty());
+
     let (status, body) = call_text(&app, Method::GET, "/ctx-compressor-playground").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.is_empty());
@@ -1442,7 +1255,7 @@ async fn scenario_removed_legacy_page_routes_return_not_found() {
 
 #[tokio::test]
 async fn scenario_demo_routes_and_permissive_cors_can_be_disabled() {
-    let config = make_config_with_server_flags(false, false);
+    let config = make_config_with_server_flags(false);
     let llm = Arc::new(MockLlm {
         delay: Duration::ZERO,
         outcome: MockOutcome::Success("demo disabled".to_string()),
@@ -1468,13 +1281,13 @@ async fn scenario_demo_routes_and_permissive_cors_can_be_disabled() {
 }
 
 #[tokio::test]
-async fn scenario_api_router_exposes_core_routes_only() {
-    let config = make_config_with_server_flags(true, true);
+async fn scenario_single_router_exposes_core_routes_only_when_demo_is_disabled() {
+    let config = make_config_with_server_flags(true);
     let llm = Arc::new(MockLlm {
         delay: Duration::ZERO,
         outcome: MockOutcome::Success("api only".to_string()),
     });
-    let (app, _store) = build_test_api_app(config, llm);
+    let (app, _store) = build_test_app(config, llm);
 
     let (status, _) = call_json(&app, Method::GET, "/health", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -1487,581 +1300,6 @@ async fn scenario_api_router_exposes_core_routes_only() {
 
     let (status, _) = call_text(&app, Method::GET, "/demo/config").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn scenario_demo_router_serves_ui_and_keeps_core_api_available() {
-    let config = make_config_with_server_flags(false, true);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::Success("demo service".to_string()),
-    });
-    let (app, _store) = build_test_demo_app(config, llm);
-
-    let (status, body) = call_text(&app, Method::GET, "/compressor").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("ctx-cache-compressor Demo Console"));
-
-    let (status, _) = call_json(&app, Method::GET, "/demo/config", None).await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, _) = call_json(&app, Method::POST, "/sessions", Some(json!({}))).await;
-    assert_eq!(status, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn scenario_demo_chat_returns_reply_and_trace_rich_context() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::from_millis(5),
-        outcome: MockOutcome::Success("assistant demo reply".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, config_body) = call_json(&app, Method::GET, "/demo/config", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(config_body["compression_every_n_turns"], 2);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/chat",
-        Some(json!({
-            "system_prompt": "You are a concise assistant.",
-            "user_message": "hello dashboard"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["assistant_message"], "assistant demo reply");
-
-    let session_id = body["session_id"]
-        .as_str()
-        .expect("session id should exist")
-        .to_string();
-    let context = &body["context"];
-    assert_eq!(context["session_id"], session_id);
-    assert_eq!(context["turn_count"], 1);
-
-    let messages = context["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["content"] == "hello dashboard"),
-        "user message should exist in context"
-    );
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["content"] == "assistant demo reply"),
-        "assistant message should exist in context"
-    );
-
-    let traces = context["traces"]
-        .as_array()
-        .expect("traces should be an array");
-    assert!(
-        traces
-            .iter()
-            .any(|trace| trace["kind"] == "demo_chat_completed"),
-        "demo chat completion trace should be present"
-    );
-}
-
-#[tokio::test]
-async fn scenario_demo_complete_continues_after_manual_tool_result() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::from_millis(5),
-        outcome: MockOutcome::Success("volume has been updated".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let session_id = create_session(&app).await;
-    let call_id = "call_set_volume_test";
-
-    let (status, _) = append_text(&app, &session_id, "user", "声音大一些").await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = call_json(
-        &app,
-        Method::POST,
-        &format!("/sessions/{session_id}/messages"),
-        Some(json!({
-            "role": "assistant",
-            "content": Value::Null,
-            "tool_calls": [{
-                "id": call_id,
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "arguments": "{\"volume\":70,\"unit\":\"percent\"}"
-                }
-            }]
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = call_json(
-        &app,
-        Method::POST,
-        &format!("/sessions/{session_id}/messages"),
-        Some(json!({
-            "role": "tool",
-            "content": "{\"ok\":true,\"volume\":70}",
-            "tool_call_id": call_id,
-            "name": "set_volume"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/complete",
-        Some(json!({ "session_id": session_id })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["assistant_message"], "volume has been updated");
-    assert_eq!(body["context"]["turn_count"], 1);
-
-    let messages = body["context"]["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["role"] == "tool" && message["tool_call_id"] == call_id),
-        "tool result should remain visible in context"
-    );
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["content"] == "volume has been updated"),
-        "final assistant message should be appended"
-    );
-}
-
-#[tokio::test]
-async fn scenario_demo_tool_call_uses_tool_definition_and_appends_assistant_call() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::from_millis(5),
-        outcome: MockOutcome::ToolCalls(vec![ToolCall {
-            id: "call_set_volume_model".to_string(),
-            call_type: "function".to_string(),
-            function: ToolFunction {
-                name: "set_volume".to_string(),
-                arguments: "{\"volume\":70,\"unit\":\"percent\"}".to_string(),
-            },
-        }]),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/tool-call",
-        Some(json!({
-            "user_message": "声音大一些",
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "description": "Set output speaker volume.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "volume": { "type": "integer" },
-                            "unit": { "type": "string" }
-                        },
-                        "required": ["volume"]
-                    }
-                }
-            }]
-        })),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["tool_call_count"], 1);
-    let messages = body["context"]["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(messages.iter().any(|message| message["role"] == "assistant"
-        && message["tool_calls"][0]["function"]["name"] == "set_volume"));
-}
-
-#[tokio::test]
-async fn scenario_demo_tool_call_persists_user_before_llm_failure() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::Error("tool model failed".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-    let session_id = create_session(&app).await;
-
-    let (status, _body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/tool-call",
-        Some(json!({
-            "session_id": session_id,
-            "user_message": "声音设置为30",
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "parameters": { "type": "object" }
-                }
-            }]
-        })),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-
-    let (status, body) = fetch_context(&app, &session_id).await;
-    assert_eq!(status, StatusCode::OK);
-    let messages = body["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(messages
-        .iter()
-        .any(|message| message["role"] == "user" && message["content"] == "声音设置为30"));
-}
-
-#[tokio::test]
-async fn scenario_demo_tool_call_allows_direct_assistant_response_without_tool_calls() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::from_millis(5),
-        outcome: MockOutcome::Success("当前音量已经合适，不需要调用工具。".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/tool-call",
-        Some(json!({
-            "user_message": "声音不用调整，告诉我当前状态",
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "volume": { "type": "integer" }
-                        },
-                        "required": ["volume"]
-                    }
-                }
-            }]
-        })),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["tool_call_count"], 0);
-    let messages = body["context"]["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(messages.iter().any(|message| message["role"] == "assistant"
-        && message["content"] == "当前音量已经合适，不需要调用工具。"
-        && message.get("tool_calls").is_none()));
-}
-
-#[tokio::test]
-async fn scenario_demo_tool_call_rejects_continuation_when_tool_result_is_pending() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::Error("llm should not be called".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let session_id = create_session(&app).await;
-    let (status, _) = append_text(&app, &session_id, "user", "声音设置为30").await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = call_json(
-        &app,
-        Method::POST,
-        &format!("/sessions/{session_id}/messages"),
-        Some(json!({
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "call_pending_volume",
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "arguments": "{\"volume\":30}"
-                }
-            }]
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/tool-call",
-        Some(json!({
-            "session_id": session_id,
-            "user_message": "继续",
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "parameters": { "type": "object" }
-                }
-            }]
-        })),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(body["error"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("pending tool_call requires"));
-}
-
-#[tokio::test]
-async fn scenario_demo_tool_call_preserves_reasoning_content_for_completion() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let saw_reasoning_content = Arc::new(AtomicBool::new(false));
-    let llm = Arc::new(ReasoningToolLlm {
-        saw_reasoning_content: Arc::clone(&saw_reasoning_content),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/tool-call",
-        Some(json!({
-            "user_message": "声音设置为30",
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "volume": { "type": "integer" }
-                        },
-                        "required": ["volume"]
-                    }
-                }
-            }]
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let session_id = body["session_id"].as_str().expect("session id");
-    let messages = body["context"]["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(messages.iter().any(|message| message["role"] == "assistant"
-        && message["reasoning_content"] == "reasoning required by provider"));
-
-    let (status, _) = call_json(
-        &app,
-        Method::POST,
-        &format!("/sessions/{session_id}/messages"),
-        Some(json!({
-            "role": "tool",
-            "content": "声音已经调整为30",
-            "tool_call_id": "call_reasoning_volume",
-            "name": "set_volume"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/complete",
-        Some(json!({ "session_id": session_id })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["assistant_message"], "volume has been updated");
-    assert!(saw_reasoning_content.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
-async fn scenario_demo_tool_call_works_with_empty_existing_session() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::ToolCalls(vec![ToolCall {
-            id: "call_empty_session".to_string(),
-            call_type: "function".to_string(),
-            function: ToolFunction {
-                name: "set_volume".to_string(),
-                arguments: "{\"volume\":60}".to_string(),
-            },
-        }]),
-    });
-    let (app, _store) = build_test_app(config, llm);
-    let session_id = create_session(&app).await;
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/tool-call",
-        Some(json!({
-            "session_id": session_id,
-            "user_message": "声音大一些",
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "set_volume",
-                    "description": "Set output speaker volume.",
-                    "parameters": { "type": "object" }
-                }
-            }]
-        })),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["session_id"], session_id);
-    assert_eq!(body["tool_call_count"], 1);
-}
-
-#[tokio::test]
-async fn scenario_demo_chat_times_out_before_assistant_append() {
-    let config = make_config(2, 1, 1, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::from_millis(1500),
-        outcome: MockOutcome::Success("late demo reply".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/chat",
-        Some(json!({
-            "user_message": "this should time out"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    assert!(
-        body["error"]
-            .as_str()
-            .map(|text| text.contains("demo chat timeout"))
-            .unwrap_or(false),
-        "timeout response should explain demo chat timeout"
-    );
-}
-
-#[tokio::test]
-async fn scenario_demo_chat_updates_existing_session_system_prompt() {
-    let config = make_config(2, 1, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::from_millis(5),
-        outcome: MockOutcome::Success("assistant prompt sync reply".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, first_body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/chat",
-        Some(json!({
-            "system_prompt": "You are Alice.",
-            "user_message": "hello"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let session_id = first_body["session_id"]
-        .as_str()
-        .expect("session id should exist")
-        .to_string();
-
-    let (status, second_body) = call_json(
-        &app,
-        Method::POST,
-        "/demo/chat",
-        Some(json!({
-            "session_id": session_id,
-            "system_prompt": "你是小明",
-            "user_message": "你是谁？"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    let messages = second_body["context"]["messages"]
-        .as_array()
-        .expect("messages should be array");
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["role"] == "system" && message["content"] == "你是小明"),
-        "updated system prompt should be stored in current session"
-    );
-    assert!(
-        !messages
-            .iter()
-            .any(|message| message["role"] == "system" && message["content"] == "You are Alice."),
-        "stale system prompt should be replaced"
-    );
-}
-
-#[tokio::test]
-async fn scenario_demo_config_can_be_updated_at_runtime() {
-    let config = make_config(5, 2, 2, 0, 3600);
-    let llm = Arc::new(MockLlm {
-        delay: Duration::ZERO,
-        outcome: MockOutcome::Success("runtime config reply".to_string()),
-    });
-    let (app, _store) = build_test_app(config, llm);
-
-    let (status, body) = call_json(
-        &app,
-        Method::PATCH,
-        "/demo/config",
-        Some(json!({
-            "conversation_llm_base_url": "https://api.deepseek.com",
-            "conversation_llm_api_key": "sk-test-1234",
-            "conversation_llm_model": "deepseek-v4-flash"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["conversation_llm_base_url"],
-        "https://api.deepseek.com"
-    );
-    assert_eq!(body["conversation_llm_model"], "deepseek-v4-flash");
-    assert_eq!(body["compression_every_n_turns"], 5);
-    assert_eq!(body["conversation_llm_api_key_configured"], true);
-
-    let (status, config_body) = call_json(&app, Method::GET, "/demo/config", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        config_body["conversation_llm_base_url"],
-        "https://api.deepseek.com"
-    );
-    assert_eq!(config_body["conversation_llm_model"], "deepseek-v4-flash");
-    assert_eq!(config_body["compression_every_n_turns"], 5);
-    assert_eq!(config_body["conversation_llm_api_key_configured"], true);
 }
 
 #[tokio::test]
@@ -2133,6 +1371,203 @@ async fn scenario_max_sessions_is_enforced_under_concurrent_creation() {
     assert_eq!(created, 1);
     assert_eq!(rejected, 19);
     assert_eq!(store.len(), 1);
+}
+
+#[tokio::test]
+async fn changing_system_and_user_during_compression_preserves_latest_instructions_and_all_pending_turns(
+) {
+    let config = make_config(1, 0, 2, 0, 3600);
+    let (app, store) = build_test_app(
+        config,
+        Arc::new(MockLlm {
+            delay: Duration::from_millis(250),
+            outcome: MockOutcome::Success("older facts".into()),
+        }),
+    );
+    let id = create_session(&app).await;
+    let (status, _) = append_payload(&app, &id, json!({"role":"user","content":"old task with sufficiently detailed facts","system_prompt":"old policy"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, response) = append_text(&app, &id, "assistant", "completed old task").await;
+    assert_eq!(response["compression_triggered"], true);
+    for i in 0..3 {
+        let (status, _) = append_payload(&app, &id, json!({"role":"user","content":format!("new goal {i}"),"system_prompt":format!("new policy {i}")})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            append_text(&app, &id, "assistant", &format!("new answer {i}"))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    wait_until_compression_finishes(&store, &id, Duration::from_secs(2)).await;
+    let (_, context) = fetch_context(&app, &id).await;
+    assert_eq!(context["messages"][0]["content"], "new policy 2");
+    assert_eq!(context["summary_message_count"], 1);
+    assert_eq!(context["pending_message_count"], 0);
+    assert_eq!(context["instruction_revision"], 4);
+    let messages = context["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 8);
+    for i in 0..3 {
+        assert_eq!(messages[2 + i * 2]["content"], format!("new goal {i}"));
+    }
+    assert!(!context.to_string().contains("old policy"));
+}
+
+#[tokio::test]
+async fn cleared_system_prompt_is_not_resurrected_by_compression() {
+    let (app, store) = build_test_app(
+        make_config(1, 0, 2, 0, 3600),
+        Arc::new(MockLlm {
+            delay: Duration::from_millis(100),
+            outcome: MockOutcome::Success("summary".into()),
+        }),
+    );
+    let id = create_session(&app).await;
+    append_payload(
+        &app,
+        &id,
+        json!({"role":"user","content":"first goal","system_prompt":"remove me"}),
+    )
+    .await;
+    append_text(&app, &id, "assistant", "done").await;
+    append_payload(
+        &app,
+        &id,
+        json!({"role":"user","content":"new goal","system_prompt":""}),
+    )
+    .await;
+    let (_, before) = fetch_context(&app, &id).await;
+    wait_until_compression_finishes(&store, &id, Duration::from_secs(2)).await;
+    let (_, after) = fetch_context(&app, &id).await;
+    assert!(!after.to_string().contains("remove me"));
+    assert_eq!(before["context_version"], after["context_version"]);
+    assert_eq!(append_payload(&app, &id, json!({"role":"assistant","content":"continued", "expected_version":before["context_version"]})).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn stale_versions_cannot_write_into_modified_or_recreated_sessions() {
+    let (app, _) = build_test_app(
+        make_config(100, 2, 2, 0, 3600),
+        Arc::new(MockLlm {
+            delay: Duration::ZERO,
+            outcome: MockOutcome::Success("unused".into()),
+        }),
+    );
+    let id = create_session(&app).await;
+    let (_, context) = fetch_context(&app, &id).await;
+    append_text(&app, &id, "user", "current user").await;
+    assert_eq!(append_payload(&app, &id, json!({"role":"assistant","content":"stale", "expected_version":context["context_version"]})).await.0, StatusCode::CONFLICT);
+    let (_, context) = fetch_context(&app, &id).await;
+    call_text(&app, Method::DELETE, &format!("/sessions/{id}")).await;
+    append_text(&app, &id, "user", "recreated user").await;
+    assert_eq!(append_payload(&app, &id, json!({"role":"assistant","content":"stale", "expected_version":context["context_version"]})).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn rejected_append_cannot_change_system_prompt_or_context_version() {
+    let mut config = (*make_config(100, 2, 2, 0, 3600)).clone();
+    config.server.max_session_bytes = 512;
+    let (app, _) = build_test_app(
+        Arc::new(config),
+        Arc::new(MockLlm {
+            delay: Duration::ZERO,
+            outcome: MockOutcome::Success("unused".into()),
+        }),
+    );
+    let id = create_session(&app).await;
+    append_text(&app, &id, "system", "original policy").await;
+    let (_, before) = fetch_context(&app, &id).await;
+    assert_eq!(
+        append_payload(
+            &app,
+            &id,
+            json!({"role":"user","content":"x".repeat(1000),"system_prompt":"wrong policy"})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, after) = fetch_context(&app, &id).await;
+    assert_eq!(before["messages"], after["messages"]);
+    assert_eq!(before["context_version"], after["context_version"]);
+}
+
+#[tokio::test]
+async fn explicit_compaction_is_nonblocking_turn_aware_and_bounded() {
+    let mut config = (*make_config(100, 0, 2, 0, 3600)).clone();
+    config.compression.max_concurrent_jobs = 1;
+    config.compression.max_queued_jobs = 1;
+    let (app, store) = build_test_app(
+        Arc::new(config),
+        Arc::new(MockLlm {
+            delay: Duration::from_millis(350),
+            outcome: MockOutcome::Success("facts".into()),
+        }),
+    );
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let id = create_session(&app).await;
+        assert_eq!(
+            call_json(&app, Method::POST, &format!("/sessions/{id}/compact"), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        append_text(&app, &id, "user", "a long detailed user request").await;
+        let path = format!("/sessions/{id}/compact");
+        assert_eq!(
+            call_json(&app, Method::POST, &path, None).await.0,
+            StatusCode::CONFLICT
+        );
+        append_text(&app, &id, "assistant", "a complete detailed answer").await;
+        ids.push(id);
+    }
+    for id in &ids[..2] {
+        let result = tokio::time::timeout(
+            Duration::from_millis(200),
+            call_json(&app, Method::POST, &format!("/sessions/{id}/compact"), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.0, StatusCode::ACCEPTED);
+        assert_eq!(result.1["scheduled"], true);
+    }
+    let (_, already_running) = call_json(
+        &app,
+        Method::POST,
+        &format!("/sessions/{}/compact", ids[0]),
+        None,
+    )
+    .await;
+    assert_eq!(already_running["scheduled"], false);
+    assert_eq!(
+        call_json(
+            &app,
+            Method::POST,
+            &format!("/sessions/{}/compact", ids[2]),
+            None
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (_, rejected) = fetch_context(&app, &ids[2]).await;
+    assert_eq!(rejected["is_compressing"], false);
+    assert_eq!(rejected["messages"].as_array().unwrap().len(), 2);
+    for id in &ids[..2] {
+        wait_until_compression_finishes(&store, id, Duration::from_secs(2)).await;
+    }
+    assert_eq!(
+        call_json(
+            &app,
+            Method::POST,
+            &format!("/sessions/{}/compact", ids[2]),
+            None
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
 }
 
 fn _tool_message(call_id: &str) -> Message {

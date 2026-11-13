@@ -18,8 +18,12 @@ pub enum AppError {
     Conflict(String),
     #[error("too many sessions")]
     TooManySessions,
+    #[error("service busy: {0}")]
+    Busy(String),
     #[error("upstream llm error: {0}")]
     Upstream(String),
+    #[error("upstream llm error: {0}")]
+    UpstreamPermanent(String),
     #[error("operation timed out: {0}")]
     Timeout(String),
     #[error("configuration error: {0}")]
@@ -40,7 +44,9 @@ impl IntoResponse for AppError {
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::TooManySessions => StatusCode::SERVICE_UNAVAILABLE,
+            AppError::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Upstream(_) => StatusCode::BAD_GATEWAY,
+            AppError::UpstreamPermanent(_) => StatusCode::BAD_GATEWAY,
             AppError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
             AppError::Config(_) => StatusCode::INTERNAL_SERVER_ERROR,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="description" content="Local debugging playground for ctx-cache-compressor" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23171b21'/%3E%3Ctext x='32' y='39' text-anchor='middle' font-family='monospace' font-size='20' font-weight='700' fill='%2380a7ff'%3ECC%3C/text%3E%3C/svg%3E" />
+    <title>ctx-cache-compressor Playground</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">CC</div>
+          <div>
+            <div class="brand-name">ctx-cache-compressor</div>
+            <div class="brand-subtitle" data-i18n="localPlayground">本地调试台</div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <span class="status-chip" id="serviceStatus">
+            <span class="status-dot"></span>
+            <span data-i18n="checking">检查中</span>
+          </span>
+          <button class="icon-button" id="languageButton" type="button" aria-label="Switch language">EN</button>
+          <button class="icon-button" id="themeButton" type="button" aria-label="Switch theme">☀</button>
+        </div>
+      </header>
+
+      <section class="metric-strip" aria-label="Session metrics">
+        <article class="metric-cell">
+          <span data-i18n="turns">轮次</span>
+          <strong id="metricTurns">0</strong>
+        </article>
+        <article class="metric-cell">
+          <span data-i18n="tokens">估算 Tokens</span>
+          <strong id="metricTokens">0</strong>
+        </article>
+        <article class="metric-cell">
+          <span data-i18n="stable">Stable</span>
+          <strong id="metricStable">0</strong>
+        </article>
+        <article class="metric-cell">
+          <span data-i18n="pending">Pending</span>
+          <strong id="metricPending">0</strong>
+        </article>
+        <article class="metric-cell">
+          <span data-i18n="summaries">摘要</span>
+          <strong id="metricSummaries">0</strong>
+        </article>
+        <article class="metric-cell metric-accent">
+          <span data-i18n="nextCompression">距压缩</span>
+          <strong id="metricNext">—</strong>
+        </article>
+      </section>
+
+      <main class="workspace">
+        <section class="panel conversation-panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow" data-i18n="conversation">对话</p>
+              <h1 data-i18n="contextStream">Context Stream</h1>
+            </div>
+            <div class="session-controls">
+              <select id="sessionSelect" aria-label="Session">
+                <option value="" data-i18n="noSession">暂无 Session</option>
+              </select>
+              <button class="button secondary" id="newSessionButton" type="button" data-i18n="newSession">新建</button>
+            </div>
+          </div>
+
+          <div class="context-state" id="contextState">
+            <span class="state-badge stable">stable</span>
+            <span>+</span>
+            <span class="state-badge pending">pending</span>
+            <span>=</span>
+            <span data-i18n="fullContext">完整上下文</span>
+          </div>
+
+          <div class="message-list" id="messageList" aria-live="polite">
+            <div class="empty-state">
+              <strong data-i18n="emptyTitle">创建 Session 开始调试</strong>
+              <span data-i18n="emptyBody">普通对话与 Tool Call 都会显示在同一条上下文流中。</span>
+            </div>
+          </div>
+
+          <section class="pending-tool-section" id="streamSection" hidden>
+            <p id="streamStatus" aria-live="polite"></p>
+            <pre class="summary-preview" id="streamOutput" aria-live="polite"></pre>
+          </section>
+
+          <section class="pending-tool-section" id="pendingToolSection" hidden>
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Tool Call</p>
+                <h2 data-i18n="toolResults">模拟 Tool Result</h2>
+              </div>
+              <button class="button primary" id="submitToolResultsButton" type="button" data-i18n="submitAndContinue">提交并继续</button>
+            </div>
+            <div id="pendingToolList"></div>
+          </section>
+
+          <form class="composer" id="composerForm">
+            <label for="systemPrompt" data-i18n="systemPrompt">System Prompt</label>
+            <textarea id="systemPrompt" rows="2" placeholder="You are a concise assistant."></textarea>
+
+            <label for="userMessage" data-i18n="message">消息</label>
+            <textarea id="userMessage" rows="4" required placeholder="输入一条消息，观察上下文增长与压缩..."></textarea>
+
+            <div class="composer-row">
+              <label class="toggle-label">
+                <input id="toolMode" type="checkbox" />
+                <span data-i18n="toolMode">模拟 Tool Call</span>
+              </label>
+              <div class="composer-actions">
+                <button class="button secondary" id="continueButton" type="button" data-i18n="continueChat">继续 / 重试</button>
+                <button class="button secondary" id="stopButton" type="button" data-i18n="stopChat" disabled>停止</button>
+                <button class="button secondary" id="refreshButton" type="button" data-i18n="refresh">刷新</button>
+                <button class="button primary" id="sendButton" type="submit" data-i18n="send">发送</button>
+              </div>
+            </div>
+
+            <div class="tool-definition" id="toolDefinition" hidden>
+              <label for="toolsJson" data-i18n="toolDefinition">Tools 定义 JSON</label>
+              <textarea id="toolsJson" rows="10" spellcheck="false"></textarea>
+            </div>
+          </form>
+        </section>
+
+        <aside class="inspector">
+          <section class="panel inspector-card">
+            <div class="section-heading compact">
+              <div>
+                <p class="eyebrow" data-i18n="runtime">运行配置</p>
+                <h2 data-i18n="sharedModel">独立模型</h2>
+              </div>
+              <span class="read-only" data-i18n="readOnly">只读</span>
+            </div>
+            <dl class="definition-list">
+              <div><dt>Model</dt><dd id="configModel">—</dd></div>
+              <div><dt data-i18n="compressionProvider">压缩配置</dt><dd id="configCompression">—</dd></div>
+              <div><dt>Base URL</dt><dd id="configBaseUrl">—</dd></div>
+              <div><dt>API Key</dt><dd id="configApiKey">—</dd></div>
+              <div><dt data-i18n="strategy">压缩策略</dt><dd id="configStrategy">—</dd></div>
+            </dl>
+            <p class="helper" data-i18n="configHelp">聊天由 Playground 调用，压缩由 Rust 调用，分别使用独立的 Lua provider 和凭据。</p>
+          </section>
+
+          <section class="panel inspector-card">
+            <div class="section-heading compact">
+              <div>
+                <p class="eyebrow" data-i18n="compression">压缩观察</p>
+                <h2 data-i18n="latestSummary">最新摘要</h2>
+              </div>
+              <span class="compression-state" id="compressionState" data-i18n="idle">空闲</span>
+            </div>
+            <pre class="summary-preview" id="summaryPreview">—</pre>
+            <div class="evaluation" id="evaluation">—</div>
+          </section>
+
+          <section class="panel inspector-card session-card">
+            <div class="section-heading compact">
+              <div>
+                <p class="eyebrow">Cache</p>
+                <h2 data-i18n="sessions">Sessions</h2>
+              </div>
+              <button class="text-button danger" id="deleteSessionButton" type="button" data-i18n="delete">删除</button>
+            </div>
+            <div class="session-list" id="sessionList"></div>
+          </section>
+
+          <details class="panel inspector-card trace-card">
+            <summary>
+              <span data-i18n="traces">事件追踪</span>
+              <span id="traceCount">0</span>
+            </summary>
+            <div class="trace-list" id="traceList"></div>
+          </details>
+        </aside>
+      </main>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

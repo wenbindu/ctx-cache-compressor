@@ -1,151 +1,74 @@
-# Release Guide
+# Release and deployment
 
-This project can be published as platform-specific binary archives. Each binary
-is self-contained enough to run directly with a TOML config file or environment
-variables; no separate static asset directory is required because the demo HTML
-is compiled into the binary.
+Production contains one Rust service, Lua adapter files, and a compression provider profile. Bun, chat profiles, chat credentials, and Playground UI are development-only.
 
-## Binaries
-
-The crate builds three entrypoints:
-
-- `ctx-cache-compressor-api`: production API-only service
-- `ctx-cache-compressor-demo`: local demo/display service
-- `ctx-cache-compressor`: compatibility service, core API plus optional demo/UI
-
-For production, publish and run `ctx-cache-compressor-api` unless you explicitly
-want the built-in demo routes on the same process.
-
-## Build One Binary
-
-Build the production API service for the current platform:
-
-```bash
-cargo build --release --locked --bin ctx-cache-compressor-api
-```
-
-Run it with a config file:
-
-```bash
-OPENAI_API_KEY=sk-... \
-CTX_CACHE_COMPRESSOR_CONFIG_FILE=deploy/config/prod.toml \
-target/release/ctx-cache-compressor-api
-```
-
-You can also configure it entirely with environment variables:
-
-```bash
-OPENAI_API_KEY=sk-... \
-CTX_CACHE_COMPRESSOR__SERVER__PORT=8080 \
-CTX_CACHE_COMPRESSOR__SERVER__PERMISSIVE_CORS=false \
-CTX_CACHE_COMPRESSOR__LLM__BASE_URL=https://api.openai.com/v1 \
-CTX_CACHE_COMPRESSOR__LLM__MODEL=gpt-4.1-mini \
-target/release/ctx-cache-compressor-api
-```
-
-Config precedence is:
-
-1. built-in defaults
-2. `config.toml` or `CTX_CACHE_COMPRESSOR_CONFIG_FILE`
-3. `CTX_COMPRESSOR__...` and `CTX_CACHE_COMPRESSOR__...` environment variables
-4. `OPENAI_API_KEY` when `[llm].api_key` is empty
-
-## Package Archives
-
-Build a release archive for the current host target:
+## Native archive
 
 ```bash
 scripts/package_release.sh
-```
-
-Build for an explicit target:
-
-```bash
+# Another installed target:
 TARGET=x86_64-unknown-linux-gnu scripts/package_release.sh
 ```
 
-By default the package includes all three binaries. To package only the
-production API binary:
+The archive and SHA-256 checksum land in `dist/`. Contents include the executable, `providers/compression.example.json`, `adapters/*.lua`, public configs/docs, systemd files, and launcher/smoke scripts. No system Lua, Cargo, or Bun is needed on the target machine.
+
+After extraction, edit the compression profile's model/endpoint and inject its credential:
 
 ```bash
-BINARIES=ctx-cache-compressor-api scripts/package_release.sh
+COMPRESSION_API_KEY=... scripts/run_release.sh
 ```
 
-The output is written to `dist/`:
+The bundled production config resolves its provider path relative to `deploy/config/`, independently of the calling directory. If relocating the config, set the provider path explicitly.
 
-```text
-ctx-cache-compressor-0.1.0-<target>.tar.gz
-ctx-cache-compressor-0.1.0-<target>.tar.gz.sha256
-```
-
-Each archive contains:
-
-- `bin/` release binaries
-- `config/prod.toml`
-- `config/prod-1000.toml`
-- `config/config.example.toml`
-- `deploy/systemd/`
-- `scripts/run_release.sh`
-- `scripts/smoke.sh`
-- `MANIFEST.txt`
-
-Run from an extracted package:
+## Container
 
 ```bash
-OPENAI_API_KEY=sk-... scripts/run_release.sh
+docker build -t ctx-cache-compressor:local .
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e COMPRESSION_API_KEY ctx-cache-compressor:local
 ```
 
-`scripts/run_release.sh` defaults to `SERVICE=api`. Other modes:
+The image runs as UID 10001, contains vendored Lua in the Rust binary, and defaults to `/etc/ctx-cache/providers/compression.json`. It never exposes Rust chat/demo endpoints. Entrypoint arguments can run `ctx-cache-compressor --check-config`.
+
+Compose mounts repository `providers/` and `adapters/` read-only under `/etc/ctx-cache/`; its provider path defaults to `/etc/ctx-cache/providers/compression.example.json`. To use an ignored local profile, set:
 
 ```bash
-SERVICE=demo scripts/run_release.sh
-SERVICE=compat scripts/run_release.sh
+CTX_CACHE_COMPRESSOR_PROVIDER_FILE=/etc/ctx-cache/providers/compression.local.json \
+COMPRESSION_API_KEY=... docker compose up --build
 ```
 
-## Platform Targets
+Select the path **inside the container**. A different credential_env name must also be injected into that container, or mount a credential_file with permissions readable by UID 10001. Do not bake secrets into Docker layers. Read-only directory mounts allow host-side file replacement for hot reload; changing core env/config still requires a restart.
 
-GitHub Actions publishes these targets on tag pushes:
+## systemd
 
-- `x86_64-unknown-linux-gnu`
-- `x86_64-unknown-linux-musl`
-- `x86_64-apple-darwin`
-- `aarch64-apple-darwin`
-- `x86_64-pc-windows-msvc`
+Install these paths or adjust the unit/environment accordingly:
 
-Different operating systems and CPU architectures require different binaries.
-The archive name includes the Rust target triple so operators can choose the
-right artifact.
+- Binary: `/opt/ctx-cache-compressor/bin/ctx-cache-compressor`.
+- Core config: `/etc/ctx-cache-compressor/prod.toml`.
+- Compression profile: `/etc/ctx-cache-compressor/providers/compression.json`.
+- Lua scripts: `/etc/ctx-cache-compressor/adapters/`.
+- Environment: `/etc/ctx-cache-compressor/ctx-cache-compressor.env`.
+- Unit: `/etc/systemd/system/ctx-cache-compressor.service`.
 
-For Linux, `x86_64-unknown-linux-musl` is the closest option to a Go-style
-single static binary. The `x86_64-unknown-linux-gnu` build is still portable for
-typical glibc-based Linux servers, but it dynamically links glibc. Both builds
-avoid OpenSSL runtime dependencies because the HTTP client uses Rustls.
+The example environment sets an absolute provider path, overriding the archive-relative path in prod.toml. Copy the example compression profile and both adapters; the relative script path then resolves correctly. Restrict environment/secret-file permissions and create the `ctx-cache-compressor` service user before enabling the unit.
 
-## Publish Flow
+## Operations and migration
 
-Before tagging:
+`--config PATH --check-config` checks parsing and adapter construction without a network call; `--version` reports the binary version. A valid profile/script update is picked up on the next model invocation. Invalid reloads retain the last valid version and log a warning. Refer to [Lua ABI](./lua-adapters.md) for atomic rollout and credential rotation.
+
+Old `[llm]` configuration remains compression-only fallback if provider_file is absent. It is never the chat configuration. Old `server.enable_demo_routes` no longer enables any routes: Rust `/demo/*` was removed. Upgrade callers and Playground together.
+
+Core API is unauthenticated and process-local. Put it behind a trusted network/authentication boundary; CORS is disabled by default but is not authentication. Set realistic max_sessions, max_session_bytes, and compression concurrency/queue limits. There is no aggregate maxmemory/eviction or persistence. SIGINT/SIGTERM gracefully closes the HTTP server; queued/background work is not a durable queue and may be interrupted on exit.
+
+## Release validation
 
 ```bash
-cargo fmt
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+./service.sh check
+docker compose config --quiet
 scripts/package_release.sh
+docker build -t ctx-cache-compressor:release-check .
 ```
 
-Then create and push a tag:
+Validate `/health` in the native/container deployments and check model connectivity with an explicitly authorized test request. Mock tests and config checks do not verify real credentials or summary quality.
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The release workflow builds the platform archives and uploads them to the GitHub
-Release.
-
-## Public Release Checklist
-
-- Confirm `Cargo.toml` version matches the tag.
-- Confirm `config.example.toml` and `deploy/config/prod.toml` contain no secrets.
-- Confirm a final `LICENSE` file has been chosen and added before public release.
-- Confirm README screenshots and route descriptions match the current UI.
-- Confirm `ctx-cache-compressor-api` is the documented production entrypoint.
+Before tagging: inspect tracked files for secrets, ensure local profiles and build artifacts remain ignored, confirm LICENSE is present, and ensure the tag matches Cargo's version. The release workflow gates packaging on Rust fmt/clippy/tests and Bun typecheck/tests/build, then publishes native archives and Linux AMD64/ARM64 images. Do not publish from a dirty, unreviewed worktree.

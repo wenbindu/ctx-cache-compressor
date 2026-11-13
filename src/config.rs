@@ -17,12 +17,19 @@ pub struct ServerConfig {
     pub max_sessions: usize,
     pub session_ttl_seconds: u64,
     pub session_cleanup_interval_seconds: u64,
-    pub enable_demo_routes: bool,
     pub permissive_cors: bool,
+    #[serde(default = "default_session_bytes")]
+    pub max_session_bytes: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CompressionConfig {
+    #[serde(default)]
+    pub provider_file: Option<PathBuf>,
+    #[serde(default = "default_concurrent_jobs")]
+    pub max_concurrent_jobs: usize,
+    #[serde(default = "default_queued_jobs")]
+    pub max_queued_jobs: usize,
     pub every_n_turns: u32,
     pub keep_recent_turns: u32,
     pub llm_timeout_seconds: u64,
@@ -30,6 +37,16 @@ pub struct CompressionConfig {
     pub warn_on_failure: bool,
     #[serde(default)]
     pub prompt: CompressionPromptConfig,
+}
+
+fn default_session_bytes() -> usize {
+    1024 * 1024
+}
+fn default_concurrent_jobs() -> usize {
+    4
+}
+fn default_queued_jobs() -> usize {
+    32
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,7 +110,6 @@ impl AppConfig {
     pub fn load() -> AppResult<Self> {
         let config_file = env::var("CTX_CACHE_COMPRESSOR_CONFIG_FILE")
             .ok()
-            .or_else(|| env::var("CTX_COMPRESSOR_CONFIG_FILE").ok())
             .map(|path| path.trim().to_string())
             .filter(|path| !path.is_empty());
 
@@ -103,8 +119,7 @@ impl AppConfig {
             .set_default("server.max_sessions", 10_000)?
             .set_default("server.session_ttl_seconds", 3600)?
             .set_default("server.session_cleanup_interval_seconds", 60)?
-            .set_default("server.enable_demo_routes", true)?
-            .set_default("server.permissive_cors", true)?
+            .set_default("server.permissive_cors", false)?
             .set_default("compression.every_n_turns", 5)?
             .set_default("compression.keep_recent_turns", 2)?
             .set_default("compression.llm_timeout_seconds", 30)?
@@ -124,11 +139,35 @@ impl AppConfig {
         }
 
         let cfg = builder
-            .add_source(config::Environment::with_prefix("CTX_COMPRESSOR").separator("__"))
             .add_source(config::Environment::with_prefix("CTX_CACHE_COMPRESSOR").separator("__"))
             .build()?;
 
         let mut app = cfg.try_deserialize::<AppConfig>()?;
+
+        if let Some(path) = app.compression.provider_file.as_mut() {
+            if path.is_relative() {
+                if let Some(config_path) = config_file.as_ref() {
+                    *path = PathBuf::from(config_path)
+                        .parent()
+                        .unwrap_or(std::path::Path::new("."))
+                        .join(&*path);
+                }
+            }
+        }
+        if app.server.max_session_bytes == 0
+            || app.server.max_sessions == 0
+            || app.compression.max_concurrent_jobs == 0
+            || app.compression.llm_timeout_seconds == 0
+            || app
+                .compression
+                .max_concurrent_jobs
+                .saturating_add(app.compression.max_queued_jobs)
+                > tokio::sync::Semaphore::MAX_PERMITS
+        {
+            return Err(crate::error::AppError::Config(
+                "session/concurrency limits and timeout must be positive; job limits must fit the semaphore capacity".into(),
+            ));
+        }
 
         if app.llm.api_key.trim().is_empty() {
             if let Ok(value) = env::var("OPENAI_API_KEY") {

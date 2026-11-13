@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-set -euo pipefail
 
 # Usage:
 #   source scripts/source_env.sh [env-file]
@@ -8,7 +7,15 @@ set -euo pipefail
 #   1. .env.local
 #   2. .env
 
-ROOT_DIR="$(pwd)"
+if [[ -n "${BASH_SOURCE[0]-}" ]]; then
+  _ctx_source_path="${BASH_SOURCE[0]}"
+elif [[ -n "${ZSH_VERSION-}" ]]; then
+  _ctx_source_path="${(%):-%N}"
+else
+  _ctx_source_path="$0"
+fi
+
+ROOT_DIR="$(cd "$(dirname "${_ctx_source_path}")/.." && pwd)"
 
 resolve_env_file() {
   local requested="${1:-}"
@@ -41,21 +48,26 @@ resolve_env_file() {
   return 1
 }
 
-ENV_FILE="$(resolve_env_file "${1:-}")"
+ENV_FILE="$(resolve_env_file "${1:-}")" || return 1 2>/dev/null || exit 1
 
+_ctx_allexport_was_set=0
+[[ "$-" == *a* ]] && _ctx_allexport_was_set=1
 set -a
 # shellcheck disable=SC1090
 source "${ENV_FILE}"
-set +a
+if [[ "${_ctx_allexport_was_set}" -eq 0 ]]; then
+  set +a
+fi
 
-CONFIG_FILE_VALUE="${CTX_CACHE_COMPRESSOR_CONFIG_FILE:-${CTX_COMPRESSOR_CONFIG_FILE:-}}"
+CONFIG_FILE_VALUE="${CTX_CACHE_COMPRESSOR_CONFIG_FILE:-}"
 if [[ -n "${CONFIG_FILE_VALUE}" && "${CONFIG_FILE_VALUE}" != /* ]]; then
   CONFIG_FILE_VALUE="${ROOT_DIR}/${CONFIG_FILE_VALUE}"
 fi
 
 if [[ -n "${CONFIG_FILE_VALUE}" ]]; then
   export CTX_CACHE_COMPRESSOR_CONFIG_FILE="${CONFIG_FILE_VALUE}"
-  export CTX_COMPRESSOR_CONFIG_FILE="${CONFIG_FILE_VALUE}"
 fi
 
 echo "loaded env from ${ENV_FILE}"
+
+unset _ctx_source_path _ctx_allexport_was_set CONFIG_FILE_VALUE

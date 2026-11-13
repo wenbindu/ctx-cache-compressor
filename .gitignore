@@ -1,6 +1,8 @@
 # Rust build and release artifacts
 /target/
 /dist/
+/.run/
+/playground/node_modules/
 /bin/
 /artifacts/
 /release/
@@ -12,6 +14,9 @@
 /config.toml
 /config.local.toml
 *.local.toml
+*.local.json
+*.local.lua
+*.secret
 *.log
 *.pid
 .env

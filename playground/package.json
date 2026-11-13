@@ -1,0 +1,22 @@
+{
+  "name": "ctx-cache-compressor-playground",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bun": "1.4.0"
+  },
+  "scripts": {
+    "test": "bun test src/*.test.ts",
+    "dev": "bun --watch src/server.ts",
+    "build": "bun build --compile --minify-whitespace --target=bun --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-package-json src/server.ts --outfile=../dist/bin/ctx-cache-playground",
+    "check": "tsc --noEmit && bun build src/server.ts --target=bun --outdir=../dist/check/playground"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.0",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "fengari": "^0.1.5"
+  }
+}

@@ -22,7 +22,22 @@ pub async fn create_session(
     State(state): State<AppState>,
     payload: Option<Json<CreateSessionRequest>>,
 ) -> AppResult<Json<CreateSessionResponse>> {
-    let system_prompt = payload.and_then(|json| json.0.system_prompt);
+    let system_prompt = payload
+        .and_then(|json| json.0.system_prompt)
+        .filter(|s| !s.is_empty());
+    let initial_messages: Vec<_> = system_prompt
+        .iter()
+        .map(|s| crate::session::types::Message::text(crate::session::types::Role::System, s))
+        .collect();
+    if system_prompt
+        .as_ref()
+        .is_some_and(|s| s.starts_with(crate::session::types::CONTEXT_SUMMARY_PREFIX))
+        || serde_json::to_vec(&initial_messages)?.len() > state.config.server.max_session_bytes
+    {
+        return Err(crate::error::AppError::BadRequest(
+            "invalid or oversized system prompt".into(),
+        ));
+    }
     let every_n_turns = state.config.compression.every_n_turns.max(1);
     let (session_id, session) = state.store.create_session(every_n_turns, system_prompt)?;
 

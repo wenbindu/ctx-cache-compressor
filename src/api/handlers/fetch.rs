@@ -31,6 +31,8 @@ pub async fn fetch_context_response(
         stable_message_count,
         pending_message_count,
         last_compression_evaluation,
+        context_version,
+        instruction_revision,
     ) = {
         let mut guard = session.write().await;
         guard.touch();
@@ -46,6 +48,8 @@ pub async fn fetch_context_response(
             guard.stable.len(),
             guard.pending.len(),
             guard.last_compression_evaluation.clone(),
+            guard.context_version.clone(),
+            guard.instruction_revision,
         )
     };
 
@@ -77,6 +81,8 @@ pub async fn fetch_context_response(
         .map(|event| event.at);
 
     Ok(FetchContextResponse {
+        context_version,
+        instruction_revision,
         session_id: session_id.to_string(),
         messages,
         turn_count,

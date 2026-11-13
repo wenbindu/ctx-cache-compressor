@@ -1,252 +1,125 @@
 # ctx-cache-compressor
 
-[English README](./README.md)
+[English](./README.md)
 
-> 面向长对话 OpenAI 兼容 LLM 场景的“Redis 风格上下文缓存 + 异步历史压缩”服务。
+> 会话上下文缓存＋按完整轮次异步压缩。
 
-![ctx-cache-compressor 压缩演示页](./docs/sample.png)
+Rust 负责上下文状态和后台压缩；调用方负责聊天、流式输出、工具执行和模型行为。Bun + Vanilla TypeScript Playground 是独立的本地调试客户端，不属于生产核心服务。
 
-`ctx-cache-compressor` 是一个 Rust 服务，用来按 session 保存会话上下文、返回实时合并视图，并通过 OpenAI 兼容接口在后台压缩较早历史消息。
+## 核心保证
 
-最短理解方式：
+- `full context = stable + pending`；append / fetch 不等待压缩模型。
+- 只压缩已完成的轮次，最近轮次保留原文。
+- 压缩失败、摘要过大、结果过期，都保留已接收的历史。
+- 当前 system prompt 保留原文，可以随每一条新 user 消息变化。
+- 条件写入拒绝过期聊天结果，包括会话删除后重建的情况。
 
-- 你的应用负责助手行为和产品逻辑
-- `ctx-cache-compressor` 负责上下文存储、缓存和历史压缩
+会话在进程内存中，按 TTL 过期。它不是持久数据库、Agent 运行时、LLM 网关，也不兼容 Redis 协议。
 
-## 它解决什么问题
-
-- 按 session 存储 `system`、`user`、`assistant`、`tool` 消息
-- 维护一份非阻塞的合并上下文视图：`stable + pending`
-- 只在安全的 turn 边界上触发压缩
-- 保留最近几轮原文，异步压缩更早历史
-- 同时提供核心服务 API 和内置 `/compressor` 演示页
-
-## 它不是什么
-
-- 不是完整聊天产品
-- 不是数据库型长期记忆平台
-- 不是向量数据库或 RAG 系统
-- 不是 agent runtime
-
-## 核心模型
-
-每个 session 有两个缓冲区：
-
-- `stable`：当前已确认的上下文快照
-- `pending`：压缩进行中时新追加的消息
-
-核心不变式：
-
-`full context = stable + pending`
-
-`GET /sessions/{session_id}/context` 始终返回这份规范化完整上下文。压缩成功后，较早详细轮次由 `[CONTEXT SUMMARY]` 表示，最近轮次和压缩期间新进入的消息仍然保留详细原文。
-
-因此这个服务具备几个关键特性：
-
-- `append` 不等待压缩
-- `fetch` 不等待压缩
-- 压缩只处理快照
-- 压缩失败时无损降级，不丢消息
-
-压缩只会发生在完整 turn 边界上：
-
-- 简单轮：`user -> assistant`
-- tool 轮：`user -> assistant(tool_calls) -> tool... -> assistant`
-
-压缩策略保持为标准轮次触发，并且必须处在完整 turn 边界：
-
-- `compression.every_n_turns`：每 N 个完整 turn 触发压缩
-
-## 快速开始
-
-依赖：
-
-- Rust stable
-- `cargo`
-- 一个 OpenAI 兼容上游接口
-- 对应的 API key
-
-先准备本地配置：
+## 本地启动
 
 ```bash
-cp config.example.toml config.toml
-cp .env.example .env.local
+./service.sh install
+# 在 .env.local 分别设置 COMPRESSION_API_KEY 和 CHAT_API_KEY。
+# 编辑 providers/compression.example.json 与 providers/chat.example.json，
+# 或复制为已忽略的 *.local.json，并指定对应路径。
+./service.sh build
+./service.sh start
 ```
 
-在 `.env.local` 里设置 `OPENAI_API_KEY`，然后加载：
+Rust 使用 8080 端口，Playground 默认地址为 `http://127.0.0.1:3000`。两个二进制可独立运行。`service.sh` 只在自己的进程中加载环境文件，不修改调用它的 shell。已有本地配置不会被覆盖，升级见下文。
 
 ```bash
-source scripts/source_env.sh .env.local
+# 只运行 Rust，不需要聊天凭据或 Bun：
+COMPRESSION_API_KEY=... docker compose up --build
 ```
 
-本地启动：
+Compose 将 8080 绑定到本机回环地址，以只读方式挂载 provider / adapter 目录。容器只包含 Rust、Lua adapter 和压缩配置。API 没有内置鉴权，不应直接暴露公网。
 
-```bash
-cargo run
-```
+## 核心 API
 
-默认二进制保持历史兼容行为：核心 API 加上由
-`server.enable_demo_routes = true` 控制的 demo/UI 路由。
+| 路由 | 职责 |
+| --- | --- |
+| `GET /health`、`GET /info` | 健康状态、运行配置，不返回凭据 |
+| `POST /sessions` | 创建会话，可传 `system_prompt` |
+| `GET /sessions`、`DELETE /sessions/{id}` | 列出 / 删除缓存会话 |
+| `POST /sessions/{id}/messages` | 校验并追加消息，可附带版本条件 |
+| `GET /sessions/{id}/context` | 获取合并上下文、版本、压缩状态及追踪 |
+| `POST /sessions/{id}/compact` | 在完整轮次边界请求异步压缩 |
 
-也可以把生产 API 和 Demo 展示作为两个服务分别启动：
-
-```bash
-cargo run --bin ctx-cache-compressor-api
-cargo run --bin ctx-cache-compressor-demo
-```
-
-`ctx-cache-compressor-api` 只暴露核心 API 路由，是推荐的生产入口。
-`ctx-cache-compressor-demo` 用于本地展示和调试 playground；`/compressor`
-页面里也有 API Base 输入，可以指向单独部署的 API 服务。
-
-健康检查：
-
-```bash
-curl -sS http://127.0.0.1:8080/health | jq .
-```
-
-打开演示页：
+应用调用流程：
 
 ```text
-http://127.0.0.1:8080/compressor
+追加 user + 当前 system prompt → 获取 context/version
+→ 调用自己的聊天模型（向自己的界面流式输出）
+→ 携带 expected_version 提交完整 assistant
 ```
 
-生产环境如果只暴露核心 API，建议使用 API-only 二进制，并按需关闭宽松 CORS：
+追加示例：
 
-```toml
-[server]
-permissive_cors = false
+```json
+{
+  "role": "user",
+  "content": "目标改变了，现在重点分析部署。",
+  "system_prompt": "你是一个简洁的基础设施助手。",
+  "expected_version": "<GET context 返回的 context_version>"
+}
 ```
 
-## 核心路由
+不传 `system_prompt` 表示保留；传 `""` 表示清除。单独写入 `role=system` 只允许在空会话 / 完整轮次边界替换当前指令，不再作为历史消息追加。旧指令版本不是审计日志。user text 是普通历史，目标变化不会覆盖之前的 user 消息。
 
-- `POST /sessions`
-- `GET /sessions`
-- `DELETE /sessions/{session_id}`
-- `POST /sessions/{session_id}/messages`
-- `GET /sessions/{session_id}/context`
-- `GET /health`
+追加响应和上下文都有 `context_version`。写入时作为 `expected_version` 传回；冲突或会话过期返回 409，应重新获取并协调，不能盲目重试。压缩只改变历史表示，不改变该逻辑版本。兼容的无版本追加仍可自动创建会话。
 
-Demo 辅助接口：
+`compact`：成功排队 / 正在压缩返回 202；没有可压缩内容返回 200；轮次未完成返回 409；队列满返回 503。它遵守 `keep_recent_turns`，不同步返回摘要。按轮次阈值自动触发仍然保留。
 
-- `GET /demo/config`
-- `PATCH /demo/config`
-- `POST /demo/chat`
-- `POST /demo/tool-call`
-- `POST /demo/complete`
+消息支持纯文本、文本 parts、函数工具调用和结果元数据。工具结果需要 `tool_call_id` 与 `name`；所有调用得到结果并收到最终 assistant 才完成一轮。不支持多模态内容。
 
-UI 页面：
+## 聊天和压缩独立的 Lua provider
 
-- `/compressor`
-- `/ex/dashboard`
-- `/ex/playground`
+| 使用方 | 配置入口 | 示例凭据 |
+| --- | --- | --- |
+| Rust 后台压缩 | `compression.provider_file` | `COMPRESSION_API_KEY` |
+| Bun Playground 聊天 | `PLAYGROUND_CHAT_PROVIDER_FILE` | `CHAT_API_KEY` |
 
-兼容二进制里的 Demo 和 UI 路由仅在 `server.enable_demo_routes = true`
-时启用。API-only 二进制永远不暴露 demo/UI 路由，Demo 二进制主要用于本地展示和测试。
-`/demo/tool-call` 接收 OpenAI 兼容的 `tools` 数组，让当前对话模型在普通 assistant
-回复和 `assistant(tool_calls)` 之间自行选择。手动补充对应 `tool` 结果后，
-`/demo/complete` 会继续生成最终 assistant 回复。如果上游模型返回供应商特定的
-`reasoning_content`，demo 会把它保存在 assistant 消息里，并在继续请求时原样传回。
+两者使用相同 Lua 5.3 adapter ABI。已提供 OpenAI 兼容 Chat Completions 与 Anthropic Messages adapter，并不表示兼容所有厂商的所有接口。
 
-## 推荐生产接入方式
+profile 定义端点、模型、生成选项、脚本路径和凭据引用。Lua 只转换请求 / 响应 / 流事件；宿主负责 HTTP、凭据、超时和安全提交。新增 API 通过修改 profile 和脚本完成，不必修改或重新编译 Rust。每次模型调用检查文件；无效更新保留上一份有效版本；同一个请求固定使用同一份脚本直到解析完响应。
 
-1. 创建 session
-2. 追加 user 消息
-3. 获取合并后的 context
-4. 用这份 context 调你自己的 LLM
-5. 追加 assistant 消息
-6. 循环往复
+详见 [Lua 接口与约束](./docs/lua-adapters.md)。
 
-这个服务应该位于你的应用和上游模型之间。它负责上下文状态，你的应用仍然负责最终回答行为。
+## Playground 聊天流
 
-## 部署
+`GET /playground/config` 与 `POST /playground/chat` **只属于 Bun**。Rust 不再有 `/demo/*` 或聊天生成接口。
 
-构建并运行生产 API 二进制：
+流中的文本 / 工具参数只是临时展示；收到合法完成标记和结束原因后，才一次性追加完整 assistant。取消、截断、工具参数不完整，不提交半条回复。已接收的 user 消息保留，获取上下文后使用“继续 / 重试”。网络也可能在提交成功后断开，因此重试前必须先获取上下文。实际工具执行仍由调用方负责。
+
+## 配置与升级
+
+核心配置优先级：默认值 → `config.toml`（或 `--config PATH` / `CTX_CACHE_COMPRESSOR_CONFIG_FILE`）→ `CTX_CACHE_COMPRESSOR__...` 环境覆盖。核心阈值、资源限制在启动时加载，provider 在每次模型调用时检查更新。
 
 ```bash
-cargo build --release --locked --bin ctx-cache-compressor-api
-OPENAI_API_KEY=sk-... \
-CTX_CACHE_COMPRESSOR_CONFIG_FILE=deploy/config/prod.toml \
-target/release/ctx-cache-compressor-api
+ctx-cache-compressor --config config.example.toml --check-config
+ctx-cache-compressor --version
 ```
 
-为当前或指定目标平台生成发布包：
+`--check-config` 校验配置与 Lua 契约，不调用模型，不验证凭据和上游可用性。
+
+从原先共用 `[llm]` 的版本迁移：
+
+1. 设置 `compression.provider_file`，或环境变量 `CTX_CACHE_COMPRESSOR__COMPRESSION__PROVIDER_FILE`，指向压缩 profile。
+2. 设置 `PLAYGROUND_CHAT_PROVIDER_FILE` 指向独立聊天 profile；将各自的凭据注入各自进程。
+3. 把依赖 Rust `/demo/*` 的业务调用改成“追加 / 获取 / 调用模型 / 追加”的流程。
+4. 将 `role=system` 视为当前指令更新，不作为历史追加。
+
+未指定压缩 profile 时，旧 `[llm]` / `OPENAI_API_KEY` 仍通过内置 Lua adapter 工作，但**只用于压缩**。指定 profile 后，以 profile 为准，不借用旧凭据。Playground 不读取 Rust 模型配置。
+
+## 开发与部署
 
 ```bash
-scripts/package_release.sh
-TARGET=x86_64-unknown-linux-gnu scripts/package_release.sh
+./service.sh check
+# Rust 格式/测试/构建 + Playground 类型检查/测试/独立二进制构建
 ```
 
-默认发布包会包含三个二进制入口。如果你只想发布单个生产 API 二进制：
+测试使用模拟模型，本地 HTTP 集成测试需要监听临时回环端口，不需要真实 API key。
 
-```bash
-BINARIES=ctx-cache-compressor-api scripts/package_release.sh
-```
-
-归档文件名会带上 Rust target triple，因为不同平台需要不同二进制文件，例如：
-
-```text
-ctx-cache-compressor-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-```
-
-Linux 上如果你希望尽量接近 Go 那种静态单文件二进制，优先使用
-`x86_64-unknown-linux-musl` 产物。本项目 HTTP 客户端使用 Rustls，
-发布二进制不需要额外安装 OpenSSL。
-
-解压发布包后可以直接运行：
-
-```bash
-OPENAI_API_KEY=sk-... scripts/run_release.sh
-```
-
-`scripts/run_release.sh` 默认使用 `SERVICE=api`；需要展示页面时可用
-`SERVICE=demo`，需要兼容合并服务时可用 `SERVICE=compat`。
-
-仓库里已包含的其他部署路径：
-
-- Docker: [Dockerfile](./Dockerfile)
-- systemd: [deploy/systemd/ctx-cache-compressor.service](./deploy/systemd/ctx-cache-compressor.service)
-- 生产配置: [deploy/config/prod.toml](./deploy/config/prod.toml)
-
-## Release 策略
-
-这是一个后端服务，不是桌面应用。所以：
-
-- 默认不需要 Windows 或 macOS 安装包
-- 不需要做 GUI 安装器那套按平台分发
-- 只有当你要直接分发服务二进制时，才需要区分平台构建
-
-比较合适的 GitHub Releases 策略是：
-
-- 始终发布带 tag 的源码 release
-- 如果真实部署目标是 Linux，优先发布 Linux tar.gz
-- 如果主要通过容器部署，再补一个 Docker image
-- 只有在维护者或用户经常本地运行时，再补 macOS 二进制
-- 没有真实需求前，不必做 Windows 安装包
-
-对大多数团队来说，`Linux binary + Docker image + source tag` 就足够了。
-
-仓库现在也包含一个 GitHub Actions workflow：当你推送 `v0.1.0` 这类 tag 时，会自动构建并发布 Linux、macOS、Windows 的 release 产物。
-完整发布检查清单见 [Release Guide](./docs/release.md)。
-
-## 测试
-
-运行主测试集：
-
-```bash
-cargo test
-```
-
-常用辅助脚本：
-
-```bash
-scripts/test_suite.sh quick
-scripts/smoke.sh
-```
-
-## 文档
-
-- [项目总览](./docs/project-overview.zh-CN.md)
-- [API 与可观测性地图](./docs/api-observability-map.md)
-- [Release Guide](./docs/release.md)
-- [English README](./README.md)
+参阅 [架构与边界](./docs/project-overview.zh-CN.md)、[Lua ABI](./docs/lua-adapters.md)、[发布部署](./docs/release.md)。生产包不包含 Playground。

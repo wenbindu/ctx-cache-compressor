@@ -4,10 +4,13 @@ port = 8080
 max_sessions = 10000
 session_ttl_seconds = 3600
 session_cleanup_interval_seconds = 30
-enable_demo_routes = false
+max_session_bytes = 1048576
 permissive_cors = false
 
 [compression]
+provider_file = "../../providers/compression.example.json"
+max_concurrent_jobs = 4
+max_queued_jobs = 32
 every_n_turns = 5
 keep_recent_turns = 2
 llm_timeout_seconds = 20
@@ -15,9 +18,9 @@ max_retries = 1
 warn_on_failure = true
 
 [llm]
-base_url = "https://your-openai-compatible-endpoint/v1"
+base_url = "https://api.deepseek.com"
 api_key = ""
-model = "your-fast-summary-model"
+model = "deepseek-v4-flash"
 max_tokens = 768
 temperature = 0.2
 

@@ -179,12 +179,25 @@ impl SessionStore {
                     let idle_seconds = now.signed_duration_since(guard.last_accessed).num_seconds();
 
                     if idle_seconds >= ttl_seconds as i64 {
-                        expired.push(session_id);
+                        expired.push((session_id, session.clone()));
                     }
                 }
 
-                for session_id in expired {
-                    if self.sessions.remove(&session_id).is_some() {
+                for (session_id, candidate) in expired {
+                    if self
+                        .sessions
+                        .remove_if(&session_id, |_, current| {
+                            Arc::ptr_eq(current, &candidate)
+                                && current.try_write().is_ok_and(|guard| {
+                                    !guard.is_compressing.load(Ordering::Relaxed)
+                                        && Utc::now()
+                                            .signed_duration_since(guard.last_accessed)
+                                            .num_seconds()
+                                            >= ttl_seconds as i64
+                                })
+                        })
+                        .is_some()
+                    {
                         self.release_slot();
                     }
                 }

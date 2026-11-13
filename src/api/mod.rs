@@ -1,12 +1,8 @@
 use std::sync::Arc;
 
-use tokio::sync::RwLock;
-
 use crate::{
     compression::scheduler::CompressionScheduler,
     config::AppConfig,
-    llm::client::ChatLlm,
-    runtime::DemoRuntimeConfig,
     session::{store::SessionStore, types::Message},
 };
 
@@ -17,10 +13,8 @@ pub mod routes;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
-    pub runtime: Arc<RwLock<DemoRuntimeConfig>>,
     pub store: Arc<SessionStore>,
     pub scheduler: Arc<CompressionScheduler>,
-    pub chat_llm: Arc<dyn ChatLlm>,
 }
 
 impl AppState {

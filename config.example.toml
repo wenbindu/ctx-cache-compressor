@@ -12,16 +12,15 @@ max_sessions = 10000
 session_ttl_seconds = 3600
 # How often the TTL cleanup worker scans sessions.
 session_cleanup_interval_seconds = 60
-# Enable built-in demo/UI routes for the compatibility binary:
-# /, /compressor, /ex/*, and /demo/*.
-# Production should usually run `ctx-cache-compressor-api`, which exposes only
-# core API routes regardless of this flag. Keep this true for local combined demos.
-enable_demo_routes = true
 # Add permissive CORS headers for browser-based local demos.
 # Consider false when serving only trusted backend callers.
-permissive_cors = true
+permissive_cors = false
+max_session_bytes = 1048576
 
 [compression]
+provider_file = "providers/compression.example.json"
+max_concurrent_jobs = 4
+max_queued_jobs = 32
 # Trigger compression every N completed turns.
 every_n_turns = 5
 # Keep the most recent N turns uncompressed for continuity.
@@ -69,16 +68,12 @@ base_url = "https://api.deepseek.com"
 # API key for the upstream LLM endpoint.
 # Recommended: keep this empty and pass OPENAI_API_KEY via environment variable.
 api_key = ""
-# Compression model identifier.
+# Legacy compression-only fallback when compression.provider_file is absent.
 model = "deepseek-v4-flash"
-# Maximum completion tokens for compression output.
+# Maximum completion tokens for each Chat Completions request.
 max_tokens = 1024
 # Sampling temperature for compression generation.
 temperature = 0.3
-
-# Volcengine Ark alternative:
-# base_url = "https://ark.cn-beijing.volces.com/api/v3"
-# model = "doubao-seed-2-0-pro-260215"
 
 # Generic OpenAI-compatible alternative:
 # base_url = "https://api.openai.com/v1"

@@ -1,0 +1,10 @@
+{
+  "adapter": "../adapters/openai.lua",
+  "base_url": "https://api.deepseek.com",
+  "credential_env": "CHAT_API_KEY",
+  "options": {
+    "model": "deepseek-v4-flash",
+    "max_output_tokens": 4096,
+    "temperature": 0.7
+  }
+}

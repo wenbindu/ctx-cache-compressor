@@ -1,11 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    llm::types::ToolSpec,
-    session::types::{
-        CompressionEvaluationSnapshot, Message, MessageContent, Role, SessionTraceEvent, ToolCall,
-    },
+use crate::session::types::{
+    CompressionEvaluationSnapshot, Message, MessageContent, Role, SessionTraceEvent, ToolCall,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +34,12 @@ pub struct ListSessionsResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppendMessageRequest {
+    /// Atomically replace active instructions when appending a user message.
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    /// Reject stale writes, including writes into a recreated session.
+    #[serde(default)]
+    pub expected_version: Option<String>,
     pub role: Role,
     #[serde(default)]
     pub content: Option<MessageContent>,
@@ -65,6 +68,7 @@ impl From<AppendMessageRequest> for Message {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppendMessageResponse {
+    pub context_version: String,
     pub turn_count: u32,
     pub message_count: usize,
     pub compression_triggered: bool,
@@ -72,6 +76,8 @@ pub struct AppendMessageResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FetchContextResponse {
+    pub context_version: String,
+    pub instruction_revision: u64,
     pub session_id: String,
     pub messages: Vec<Message>,
     pub turn_count: u32,
@@ -95,89 +101,4 @@ pub struct HealthResponse {
     pub status: String,
     pub sessions: usize,
     pub version: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DemoConfigResponse {
-    pub llm_model: String,
-    pub llm_base_url: String,
-    pub llm_api_key_configured: bool,
-    pub llm_api_key_preview: String,
-    pub conversation_llm_model: String,
-    pub conversation_llm_base_url: String,
-    pub conversation_llm_api_key_configured: bool,
-    pub conversation_llm_api_key_preview: String,
-    pub compression_every_n_turns: u32,
-    pub keep_recent_turns: u32,
-    pub llm_timeout_seconds: u64,
-    pub max_retries: u32,
-    pub session_ttl_seconds: u64,
-    pub max_sessions: usize,
-    pub default_system_prompt: String,
-    pub recommended_poll_interval_ms: u64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct UpdateDemoConfigRequest {
-    #[serde(default)]
-    #[serde(alias = "llm_base_url")]
-    pub conversation_llm_base_url: Option<String>,
-    #[serde(default)]
-    #[serde(alias = "llm_api_key")]
-    pub conversation_llm_api_key: Option<String>,
-    #[serde(default)]
-    #[serde(alias = "llm_model")]
-    pub conversation_llm_model: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DemoChatRequest {
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub system_prompt: Option<String>,
-    pub user_message: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DemoChatResponse {
-    pub session_id: String,
-    pub assistant_message: String,
-    pub completion_latency_ms: u128,
-    pub user_append: AppendMessageResponse,
-    pub assistant_append: AppendMessageResponse,
-    pub context: FetchContextResponse,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DemoCompleteRequest {
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DemoCompleteResponse {
-    pub session_id: String,
-    pub assistant_message: String,
-    pub completion_latency_ms: u128,
-    pub assistant_append: AppendMessageResponse,
-    pub context: FetchContextResponse,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DemoToolCallRequest {
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub system_prompt: Option<String>,
-    pub user_message: String,
-    pub tools: Vec<ToolSpec>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DemoToolCallResponse {
-    pub session_id: String,
-    pub tool_call_count: usize,
-    pub user_append: AppendMessageResponse,
-    pub assistant_append: AppendMessageResponse,
-    pub context: FetchContextResponse,
 }

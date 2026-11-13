@@ -16,6 +16,7 @@ enum NodeState {
 }
 
 pub fn validate_append(existing_messages: &[Message], incoming: &Message) -> Result<(), AppError> {
+    validate_message_shape(incoming)?;
     let prev_state = existing_messages
         .last()
         .map(classify)
@@ -29,6 +30,30 @@ pub fn validate_append(existing_messages: &[Message], incoming: &Message) -> Res
     }
 
     validate_tool_fields(existing_messages, incoming)
+}
+
+pub fn validate_message_shape(incoming: &Message) -> Result<(), AppError> {
+    if let Some(crate::session::types::MessageContent::Parts(parts)) = &incoming.content {
+        if parts
+            .iter()
+            .any(|part| part.part_type != "text" || part.text.is_none())
+        {
+            return Err(AppError::BadRequest("only text content parts are supported; multimodal input must not be silently discarded".into()));
+        }
+    }
+    if incoming.role != Role::Assistant
+        && (incoming.tool_calls.is_some() || incoming.reasoning_content.is_some())
+    {
+        return Err(AppError::BadRequest(
+            "tool_calls and reasoning_content require role=assistant".into(),
+        ));
+    }
+    if incoming.role != Role::Tool && incoming.tool_call_id.is_some() {
+        return Err(AppError::BadRequest(
+            "tool_call_id requires role=tool".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn classify(message: &Message) -> NodeState {
@@ -247,6 +272,22 @@ mod tests {
     fn start_accepts_user_or_system() {
         assert!(validate_append(&[], &user_msg()).is_ok());
         assert!(validate_append(&[], &system_msg()).is_ok());
+    }
+
+    #[test]
+    fn unsupported_content_and_wrong_role_metadata_are_rejected() {
+        let mut message = user_msg();
+        message.content = Some(crate::session::types::MessageContent::Parts(vec![
+            crate::session::types::ContentPart {
+                part_type: "image_url".into(),
+                text: None,
+            },
+        ]));
+        assert!(validate_append(&[], &message).is_err());
+        assert!(serde_json::from_value::<Message>(serde_json::json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/image"}}]})).is_err());
+        message = user_msg();
+        message.tool_call_id = Some("unexpected".into());
+        assert!(validate_append(&[], &message).is_err());
     }
 
     #[test]

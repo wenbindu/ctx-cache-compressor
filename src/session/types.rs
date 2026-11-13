@@ -23,6 +23,7 @@ pub enum MessageContent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ContentPart {
     #[serde(rename = "type")]
     pub part_type: String,
@@ -167,9 +168,6 @@ pub enum SessionTraceKind {
     CompressionTriggered,
     CompressionSucceeded,
     CompressionFailed,
-    DemoChatStarted,
-    DemoChatCompleted,
-    DemoChatFailed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,6 +199,8 @@ pub struct Session {
     pub stable: Vec<Message>,
     pub pending: Vec<Message>,
     pub stable_revision: u64,
+    pub context_version: String,
+    pub instruction_revision: u64,
     pub traces: Vec<SessionTraceEvent>,
     pub is_compressing: AtomicBool,
     pub turn_count: u32,
@@ -220,11 +220,14 @@ impl Session {
             stable.push(Message::text(Role::System, prompt));
         }
 
+        let instruction_revision = u64::from(!stable.is_empty());
         let mut session = Self {
             id,
             stable,
             pending: Vec::new(),
             stable_revision: 0,
+            context_version: uuid::Uuid::new_v4().to_string(),
+            instruction_revision,
             traces: Vec::new(),
             is_compressing: AtomicBool::new(false),
             turn_count: 0,
@@ -250,6 +253,34 @@ impl Session {
 
     pub fn touch(&mut self) {
         self.last_accessed = Utc::now();
+    }
+
+    pub fn active_system_prompt(&self) -> Option<&Message> {
+        self.stable
+            .first()
+            .filter(|m| m.role == Role::System && !m.is_context_summary())
+    }
+
+    /// Instructions are live state, independent of the compressed history revision.
+    pub fn set_system_prompt(&mut self, prompt: String) {
+        if self
+            .active_system_prompt()
+            .is_some_and(|m| m.content_text() == prompt)
+        {
+            return;
+        }
+        let had_prompt = self.active_system_prompt().is_some();
+        if had_prompt {
+            self.stable.remove(0);
+        }
+        if !prompt.is_empty() {
+            self.stable.insert(0, Message::text(Role::System, prompt));
+        }
+        self.instruction_revision = self.instruction_revision.saturating_add(1);
+        self.push_trace(
+            SessionTraceKind::SystemMessageAppended,
+            "active system prompt updated",
+        );
     }
 
     pub fn push_trace(&mut self, kind: SessionTraceKind, message: impl Into<String>) {

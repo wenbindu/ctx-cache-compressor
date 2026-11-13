@@ -1,0 +1,18 @@
+services:
+  compressor:
+    build:
+      context: .
+    image: ctx-cache-compressor:local
+    ports:
+      - "127.0.0.1:${CTX_CACHE_COMPRESSOR_PORT:-8080}:8080"
+    environment:
+      COMPRESSION_API_KEY: "${COMPRESSION_API_KEY:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
+      CTX_CACHE_COMPRESSOR__SERVER__HOST: "0.0.0.0"
+      CTX_CACHE_COMPRESSOR__SERVER__PORT: "8080"
+      CTX_CACHE_COMPRESSOR__SERVER__PERMISSIVE_CORS: "${CTX_CACHE_COMPRESSOR_PERMISSIVE_CORS:-false}"
+      CTX_CACHE_COMPRESSOR__COMPRESSION__PROVIDER_FILE: "${CTX_CACHE_COMPRESSOR_PROVIDER_FILE:-/etc/ctx-cache/providers/compression.example.json}"
+    volumes:
+      - ./providers:/etc/ctx-cache/providers:ro
+      - ./adapters:/etc/ctx-cache/adapters:ro
+    restart: unless-stopped

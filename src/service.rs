@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use axum::Router;
-use tokio::sync::RwLock;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use crate::{
@@ -9,11 +8,7 @@ use crate::{
     compression::{compressor::Compressor, scheduler::CompressionScheduler},
     config::AppConfig,
     error::AppResult,
-    llm::{
-        client::{ChatLlm, CompressionLlm, LlmClient},
-        runtime_client::RuntimeLlmClient,
-    },
-    runtime::DemoRuntimeConfig,
+    llm::client::{CompressionLlm, LlmClient},
     session::store::SessionStore,
 };
 
@@ -27,8 +22,6 @@ pub fn init_tracing() {
 }
 
 pub fn build_app_state(config: Arc<AppConfig>) -> AppResult<AppState> {
-    let runtime = Arc::new(RwLock::new(DemoRuntimeConfig::from_app_config(&config)));
-
     let store = Arc::new(SessionStore::new(
         config.server.max_sessions,
         config.server.session_ttl_seconds,
@@ -37,29 +30,29 @@ pub fn build_app_state(config: Arc<AppConfig>) -> AppResult<AppState> {
         .clone()
         .spawn_ttl_cleanup_with_interval(config.server.session_cleanup_interval_seconds);
 
-    let chat_runtime_llm = Arc::new(RuntimeLlmClient::new(runtime.clone()));
-    let compression_client = Arc::new(LlmClient::new(config.llm.clone())?);
-    let compression_llm: Arc<dyn CompressionLlm> = compression_client;
-    let chat_llm: Arc<dyn ChatLlm> = chat_runtime_llm;
+    let compression_llm: Arc<dyn CompressionLlm> = Arc::new(LlmClient::new(
+        config.llm.clone(),
+        config.compression.provider_file.clone(),
+    )?);
     let compressor = Arc::new(Compressor::new(
         compression_llm,
         config.compression.prompt.clone(),
     ));
-    let scheduler = Arc::new(CompressionScheduler::new(
+    let scheduler = Arc::new(CompressionScheduler::with_limits(
         compressor,
         config.compression.every_n_turns,
         config.compression.keep_recent_turns,
         config.compression.llm_timeout_seconds,
         config.compression.max_retries,
         config.compression.warn_on_failure,
+        config.compression.max_concurrent_jobs,
+        config.compression.max_queued_jobs,
     ));
 
     Ok(AppState {
         config,
-        runtime,
         store,
         scheduler,
-        chat_llm,
     })
 }
 
@@ -71,7 +64,21 @@ pub async fn serve(config: Arc<AppConfig>, app: Router, service_name: &str) -> a
         "ctx-cache-compressor started"
     );
 
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            #[cfg(unix)]
+            {
+                let mut terminate =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        .expect("install SIGTERM handler");
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        })
+        .await?;
 
     Ok(())
 }
