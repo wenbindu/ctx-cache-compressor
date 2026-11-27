@@ -1,0 +1,122 @@
+- generic [active] [ref=f1e1]:
+  - generic [ref=f1e2]:
+    - banner [ref=f1e3]:
+      - generic [ref=f1e4]:
+        - generic [aria-hidden] [ref=f1e5]: CC
+        - generic [ref=f1e6]:
+          - generic [ref=f1e7]: ctx-cache-compressor
+          - generic [ref=f1e8]: 本地调试台
+      - generic [ref=f1e9]:
+        - link "Context Diff 演示 ↗" [ref=f1e10] [cursor=pointer]:
+          - /url: /diff
+        - generic [ref=f1e11]: 服务正常
+        - button "Switch language" [ref=f1e14] [cursor=pointer]: EN
+        - button "Switch theme" [ref=f1e15] [cursor=pointer]: ☾
+    - region "Session metrics" [ref=f1e16]:
+      - article [ref=f1e17]:
+        - generic [ref=f1e18]: 轮次
+        - strong [ref=f1e19]: "0"
+      - article [ref=f1e20]:
+        - generic [ref=f1e21]: 估算 Tokens
+        - strong [ref=f1e22]: "20"
+      - article [ref=f1e23]:
+        - generic [ref=f1e24]: Stable
+        - strong [ref=f1e25]: "1"
+      - article [ref=f1e26]:
+        - generic [ref=f1e27]: Pending
+        - strong [ref=f1e28]: "0"
+      - article [ref=f1e29]:
+        - generic [ref=f1e30]: 摘要
+        - strong [ref=f1e31]: "0"
+      - article [ref=f1e32]:
+        - generic [ref=f1e33]: 距压缩
+        - strong [ref=f1e34]: "3"
+    - main [ref=f1e35]:
+      - generic [ref=f1e36]:
+        - generic [ref=f1e37]:
+          - generic [ref=f1e38]:
+            - paragraph [ref=f1e39]: 对话
+            - heading "Context Stream" [level=1] [ref=f1e40]
+          - generic [ref=f1e41]:
+            - combobox "Session" [ref=f1e42]:
+              - option "暂无 Session"
+              - option "39d96656…d7c7cb · 0 轮" [selected]
+            - button "新建" [ref=f1e43] [cursor=pointer]
+        - generic [ref=f1e44]:
+          - generic [ref=f1e45]: stable
+          - generic [ref=f1e46]: +
+          - generic [ref=f1e47]: pending
+          - generic [ref=f1e48]: =
+          - generic [ref=f1e49]: 完整上下文
+        - article [ref=f1e118]:
+          - generic [ref=f1e119]: system
+          - generic [ref=f1e120]: You are a concise assistant.
+        - generic [ref=f1e54]:
+          - generic [ref=f1e55]: System Prompt
+          - textbox "System Prompt" [ref=f1e56]:
+            - /placeholder: You are a concise assistant.
+            - text: You are a concise assistant.
+          - generic [ref=f1e57]: 本轮变量 JSON
+          - textbox "本轮变量 JSON" [ref=f1e58]: "{}"
+          - generic [ref=f1e59]: 消息
+          - textbox "消息" [ref=f1e60]:
+            - /placeholder: 输入一条消息，观察上下文增长与压缩...
+          - generic [ref=f1e61]:
+            - generic [ref=f1e62]:
+              - checkbox "模拟 Tool Call" [ref=f1e63]
+              - generic [ref=f1e64]: 模拟 Tool Call
+            - generic [ref=f1e65]:
+              - button "继续 / 重试" [ref=f1e66] [cursor=pointer]
+              - button "停止" [disabled] [ref=f1e67]
+              - button "刷新" [ref=f1e68] [cursor=pointer]
+              - button "发送" [ref=f1e69] [cursor=pointer]
+      - complementary [ref=f1e70]:
+        - generic [ref=f1e71]:
+          - generic [ref=f1e72]:
+            - generic [ref=f1e73]:
+              - paragraph [ref=f1e74]: 运行配置
+              - heading "独立模型" [level=2] [ref=f1e75]
+            - generic [ref=f1e76]: 只读
+          - generic [ref=f1e77]:
+            - generic [ref=f1e78]:
+              - term [ref=f1e79]: Model
+              - definition [ref=f1e80]: deepseek-v4-flash
+            - generic [ref=f1e81]:
+              - term [ref=f1e82]: 压缩配置
+              - definition [ref=f1e83]: Go compression (.env.local / config)
+            - generic [ref=f1e84]:
+              - term [ref=f1e85]: Base URL
+              - definition [ref=f1e86]: https://api.deepseek.com
+            - generic [ref=f1e87]:
+              - term [ref=f1e88]: API Key
+              - definition [ref=f1e89]: 已配置
+            - generic [ref=f1e90]:
+              - term [ref=f1e91]: 压缩策略
+              - definition [ref=f1e92]: 3 / keep 0
+          - paragraph [ref=f1e93]: 聊天由 Playground 调用，压缩由 Go 调用，两者使用独立模型和凭据。
+        - generic [ref=f1e94]:
+          - generic [ref=f1e95]:
+            - generic [ref=f1e96]:
+              - paragraph [ref=f1e97]: 压缩观察
+              - heading "最新摘要" [level=2] [ref=f1e98]
+            - generic [ref=f1e99]: 空闲
+          - generic [ref=f1e100]:
+            - button "载入 5 轮示例" [ref=f1e101] [cursor=pointer]
+            - button "压缩" [ref=f1e102] [cursor=pointer]
+          - paragraph [ref=f1e103]: 中文微信式约饭聊天，每轮有对应提示词和变量，回复为预设内容。压缩调用已配置的模型。
+          - generic [ref=f1e104]: 尚未生成摘要
+          - generic [ref=f1e105]: —
+        - generic [ref=f1e106]:
+          - generic [ref=f1e107]:
+            - generic [ref=f1e108]:
+              - paragraph [ref=f1e109]: Cache
+              - heading "Sessions" [level=2] [ref=f1e110]
+            - button "删除" [ref=f1e111] [cursor=pointer]
+          - button "39d96656…d7c7cb 1 条消息" [ref=f1e122] [cursor=pointer]:
+            - generic "39d9665632e87b279bef11fe75d7c7cb" [ref=f1e123]: 39d96656…d7c7cb
+            - generic [ref=f1e124]: 1 条消息
+        - group [ref=f1e112]:
+          - generic "事件追踪 0" [ref=f1e113] [cursor=pointer]:
+            - generic [ref=f1e114]: 事件追踪
+            - generic [ref=f1e115]: "0"
+  - status: Session 已创建

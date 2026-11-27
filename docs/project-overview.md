@@ -1,82 +1,76 @@
-# Architecture and product boundary
+# Architecture and migration analysis
 
-[中文版本](./project-overview.zh-CN.md)
+The previous Rust implementation separated sessions, turn validation, compression planning, scheduling, HTTP DTOs/handlers, configuration, and Lua transport into many modules. Its active-system-prompt replacement protected current instructions but did not retain the prompt that generated each older assistant reply. A later compression pass could therefore associate historical messages with the wrong prompt.
 
-## Decision
+The Go service has these packages and entrypoint:
 
-Keep the product as a **stateful context tool**, not a chat server. Session IDs, TTL, incremental append, fetch, and asynchronous compaction justify stateful storage. A separate stateless `compress(messages)` endpoint could be added if a caller needs it, but is not necessary for this cache contract and is not implemented.
+| Location | Responsibility |
+| --- | --- |
+| `cmd/ctx-cache-compressor` | CLI, startup, HTTP lifecycle and shutdown |
+| `internal/cache` | Turn/message validation, session state, routes, asynchronous compression |
+| `internal/provider` | Native OpenAI-compatible / Anthropic compression HTTP and profile reload |
+| `internal/config` | Defaults, TOML/JSON, environment overrides, limits |
+| `internal/contextdiff` | Strict JSON, bounded sequence alignment, patch replay and immutable completed-turn ledger |
+| `playground` | Existing separate chat streaming UI, Lua chat providers, fixture and manual compression |
 
-The evolution is deliberate: Rust-embedded HTML → separate Bun Playground → no chat orchestration in Rust. Lua is a protocol extension point, not a new agent runtime.
-
-```text
-Application / local Playground
-  ├─ append, fetch, compact ──► Rust context service
-  │                              └─ bounded compression scheduler
-  │                                  └─ compression profile + Lua → model
-  └─ chat profile + Lua → streaming model
-       └─ completed assistant + expected_version → Rust append
+```mermaid
+flowchart LR
+  UI[Playground] -->|append / fetch / compact| Go[Go HTTP + session store]
+  UI -->|stream chat| Chat[Chat provider]
+  Go -->|completed immutable turns| Worker[Bounded compression workers]
+  Worker -->|prompt + variables + messages per turn| Model[Compression provider]
+  Model -->|per-turn prompt summary + outcome| Worker
+  Worker -->|validated replacement of older prefix| Go
 ```
 
-An application can use any chat SDK without Lua. Lua chat adapters are the Playground's example integration, not a prerequisite for using the core.
+## Reading the code
 
-## Ownership
+Start with the path you are changing:
 
-| Concern | Owner |
-| --- | --- |
-| Message schema, sequence validation, session limits and TTL | Rust session service |
-| Current instructions, context versions, stable/pending consistency | Rust session service |
-| Compression selection, instruction prompt, retries, safe replacement | Rust compressor |
-| Vendor payload/auth-header mapping and response/event mapping | Operator-installed Lua |
-| HTTP, secret lookup, redirects policy, size/deadline limits | Rust or Bun host |
-| Chat prompt design, streaming UI, tool execution, chat retries | Application / local Playground |
+| Flow | Entry points | What to look for |
+| --- | --- | --- |
+| Startup and shutdown | [`main.go`](../cmd/ctx-cache-compressor/main.go), [`config.go`](../internal/config/config.go) | `run` loads configuration and creates the provider, store and HTTP server. Shutdown drains HTTP handlers, then closes the store. |
+| Appending and fetching | [`store.go`](../internal/cache/store.go), [`model.go`](../internal/cache/model.go) | `Append` validates message order and captures the prompt and variables when a user turn starts. `Fetch` returns the current context and version. |
+| Background compression | [`compression.go`](../internal/cache/compression.go), [`provider.go`](../internal/provider/provider.go) | `schedule → compress → finish`: capture completed turns, call the model outside the session lock, validate and replace the selected prefix. |
+| Committing diff turns | [`context_diff.go`](../internal/cache/context_diff.go), [`ledger.go`](../internal/contextdiff/ledger.go) | `AppendContextTurn` builds a candidate ledger outside the lock, then checks the version before committing the whole turn. One turn may contain several model calls. |
+| Generating and replaying patches | [`diff.go`](../internal/contextdiff/diff.go), [`patch.go`](../internal/contextdiff/patch.go), [`json.go`](../internal/contextdiff/json.go) | `Generate` bounds alignment work and compares patch sizes. `Apply` checks the base revision and edit preconditions. `Ledger.At` replays a requested input revision. |
+| Streaming chat | [`chat.ts`](../playground/src/chat.ts), [`chat-provider.ts`](../playground/src/chat-provider.ts), [`sse.ts`](../playground/src/sse.ts) | `chatRoute` stores user input, streams a preview, then commits the completed assistant message with `expected_version`. `CompletionAccumulator.complete` rejects incomplete streams. |
+| Page state | [`main.ts`](../playground/src/main.ts), [`diff.ts`](../playground/src/diff.ts), [`shell.ts`](../playground/src/shell.ts) | Chat polling preserves draft instructions; diff selection ignores stale responses. The shared shell owns navigation and theme. |
 
-Keep chat billing/routing, agents, plugins with arbitrary I/O, tool execution, and UI out of Rust. Do not add an Nginx-style worker process architecture just for resemblance. Borrow the useful operational properties: a small native service, explicit configuration, validation before starting, reloadable extension files, non-root packaging, bounded background work, and observable state.
+The two storage paths are separate: `turn-summary` uses the background compressor; `context-diff` uses the ledger and lossless patches. Follow the session's mode when tracing a request.
 
-## Session consistency
+## Models
 
-`stable` holds the current instruction, optional summary, and uncompressed history; `pending` receives messages while a snapshot is being compressed. Fetch always returns both, without waiting for the model.
+Sessions select `turn-summary` (default) or `context-diff`. Diff mode captures actual model inputs `{prompt,messages,tools,parameters,inputs}` and separate completed outputs. The first call is a snapshot; subsequent calls are executable patches, grouped into one record per user turn. The new `context-turns` route generates or imports records outside the session mutex, then atomically commits with an expected-version check. Historical replay is also outside the lock; latest input is already materialized. TTL/deletion applies to the whole ledger. No chat orchestration or assets enter Go. See [Context Diff](./context-diff.md) for validation, API, limits and the `/diff` demo.
 
-A completed turn is `user → assistant`, or `user → assistant(tool_calls) → tool results → … → final assistant`. New user turns may arrive while compression is running, but only a completed stable snapshot is selected.
+`Message` retains text/text-parts, reasoning metadata for protocol continuation, and function tool calls/results. `Turn` captures a monotonically increasing ID, the effective prompt, exact JSON variables, original messages, and completion status. A user append starts a turn; a final assistant with all tools resolved completes it. Instructions can change only at a completed boundary or atomically with the next user append.
 
-Three distinct versions avoid unnecessary conflicts:
+`Memory` stores a turn ID, model-written prompt summary and outcome summary, and host-copied original variables. No model output can change variable values or invent/reorder IDs. Prompt prose and narrative remain lossy and require semantic evaluation. Previous memories are not sent for repeated summarization; all remain available to future chat calls. Large variable maps or many summaries can exhaust the session byte limit.
 
-- `stable_revision`: internal historical representation guard against stale compaction commits.
-- `context_version`: UUID for logical appends/instruction updates; the external compare-and-set token. Compression alone does not change it.
-- `instruction_revision`: monotonically increasing current-instruction revision for inspection.
+## Concurrency and representation
 
-A new user append and its optional instruction replacement are validated/committed under one session lock. Compression excludes the live instruction and, when committing, reattaches the **current** instruction, not the snapshot copy. Changing instructions therefore neither aborts useful history compaction nor resurrects old instructions.
+A short map mutex guards session membership. Each session has its own mutex. Scheduling acquires capacity without waiting, snapshots only eligible completed turns, then releases the session lock before upstream HTTP. Running + waiting jobs are bounded; concurrent HTTP calls are bounded separately. While a snapshot runs, appended turns form the pending suffix. Fetch merges the stable and pending views without waiting for the model.
 
-Omitted/null `system_prompt` retains current instructions; empty string clears them. Historical instruction versions are not retained. If old roles/policies need to remain auditable or task semantics must reset, the application must archive them separately or start a new session. A changed system prompt does not erase prior history.
+Completed turns are immutable. A successful job replaces only its selected prefix with memories and retains the current prompt and all new turns. A failed job does not mutate accepted history. Prefix IDs and deletion state protect commit. Session recreation uses a new random generation in `context_version`; compression changes representation, not the logical message/instruction version. Each accepted append increments that version.
 
-## Compression semantics
+TTL checks occur on access and periodic cleanup. Deleted/expired session objects are marked before removal so an old worker cannot affect a new one. HTTP/model bodies, session bytes, traces, retries, request deadlines and job capacity are bounded. Shutdown cancels model requests and waits for workers.
 
-The compressor combines previous summary + older completed dialogue, retains recent turns verbatim, and replaces history only after successful validation. Previous summaries are included in the compression-size denominator; a large prior summary is not unfairly compared only to a tiny new delta.
+## API projection
 
-The compression prompt explicitly treats serialized history as data, prioritizes later corrections and the final user goal, and excludes provider reasoning metadata. Current system instructions are not passed as summarizable history. This is a quality heuristic, not a proof against prompt injection or semantic loss. Generated summaries still use the existing `[CONTEXT SUMMARY]` system-message representation; applications must treat that text as derived, untrusted history, not new authority.
+`GET context` exposes original retained `turns`, `compressed_memory`, active `system_prompt`/`variables`, and projected `messages`. Projected user content includes labeled JSON provenance; old prompts are never replayed as active system messages. The summary is an assistant historical-data message. The original content remains available in `turns`.
 
-A queued job owns a snapshot and a capacity permit. Active model calls are separately limited. If the automatic queue is full, append succeeds and retries scheduling at a later completed turn. Explicit compaction instead reports 503. A failed job merges pending messages back and releases its flags/permits. Each retry is a new model invocation and may observe a newer valid provider profile.
+Active instructions are verbatim. Variables are stored as `json.RawMessage` values, preserving large integers without float conversion. Omitted prompt/variables inherit; empty string/object clears. Variables are data, not template interpolation.
 
-## Streaming and concurrency
+## Configuration ownership
 
-Only the Bun client calls a chat model. HTTP SSE framing, fragmented UTF-8, multiline data, tool argument assembly, finish reasons, and cancellation live outside Rust. A complete validated response is conditionally appended with the fetched context version.
+`service.sh` loads `.env.local`. Nonempty `COMPRESSION_*` and `CHAT_*` values override model profile settings, including URL, model ID, protocol, key, output limit and temperature. Compression environment keys also override old inline `[llm].api_key`; the legacy OPENAI_API_KEY is only a last fallback without a selected profile. Files remain optional configuration sources; live profile reload reapplies environment overrides. Tests isolate developer endpoints and keys before creating mock providers.
 
-The Playground bounds simultaneous streams, applies one-stream-per-session coordination within that process, and does not auto-retry an already-emitted stream. External clients are coordinated by compare-and-set, not that local lock. A dropped connection after commit is ambiguous: re-fetch before continuation. The contract is stale-write protection, not exactly-once request replay or a durable transaction across two services.
+## Simplifications and compatibility
 
-## Code map
+The Go compressor uses two explicit native transports, removing the compression Lua VM, script sandbox, arbitrary request mappings, recursive summary merge and custom prompt-template system. Playground retains its existing independent Lua streaming providers, cancellation and conditional final commit. No chat or assets moved into Go.
 
-- `src/session/`: canonical message types, validation, turn parsing, TTL store.
-- `src/api/`: sessions, append, fetch, compact, health/info only.
-- `src/compression/`: prompt, plan, scheduler, replacement and diagnostics.
-- `src/llm/`: compression trait, restricted Lua runtime, pooled HTTP transport.
-- `adapters/`, `providers/`: shared Lua scripts and independent JSON profiles.
-- `playground/src/chat*.ts`, `lua-adapter.ts`, `sse.ts`: example client orchestration and streaming.
-- `playground/src/main.ts`: Vanilla TypeScript debugging UI.
-- `service.sh`, Dockerfile, release scripts: development and production lifecycle.
+Main routes and configuration/environment names remain. New fields: per-turn variables/provenance, `auto_compress`, structured memories and explicit latency/byte metrics. Default API port is 8013. Old standard adapter path names are aliases; custom compression scripts require a native transport extension or upstream compatibility gateway. Existing in-memory sessions do not migrate.
 
-## Limits and release gates
+## Verification
 
-This implementation is single-process and in-memory: restarts lose sessions, replicas do not share state, and SIGTERM drains HTTP connections but does not persist/drain every queued compression job. Session byte limits are admission checks, not precise process heap accounting; no aggregate maxmemory/eviction policy exists. Token counts are character estimates, not provider tokenizer results. There is no tenant authentication, durable idempotency, true compression-quality score, or hardened arbitrary-code sandbox.
-
-Before public production exposure: enforce authentication/network isolation; size memory and queue limits under load; evaluate factual retention, latest-goal precedence, tool-result fidelity, and injection handling with the intended model; test the container and deployment shutdown behavior. Do not interpret a shorter summary or passing mock tests as evidence of factual accuracy.
-
-See [Lua ABI](./lua-adapters.md) and [deployment](./release.md).
+Tests exercise the shared five-turn fixture, different prompts, changing/cleared/inherited/nested variables, exact large integers, tool boundaries, invalid inputs, TTL, byte/session limits, queue saturation, failure/timeout/malformed summaries, auto/manual compression, concurrent reads/writes, recreated sessions, provider mappings/reload and streaming commit/cancellation. Run `./service.sh check`, then `./service.sh bench`. See [performance](./performance.md).

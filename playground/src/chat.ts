@@ -2,6 +2,7 @@ import { chatProviderInfo, streamChat } from "./chat-provider";
 import { encodeSse } from "./sse";
 import type { Context, Message } from "./provider-types";
 
+// This guards streams in this Playground process; Go's version check also covers other writers.
 const inFlight = new Set<string>();
 
 export async function coreJson<T>(base: string, path: string, init: RequestInit = {}): Promise<T> {
@@ -19,9 +20,10 @@ export async function playgroundConfig(base: string): Promise<Response> {
 }
 
 export async function chatRoute(request: Request, base: string): Promise<Response> {
-  const payload = await request.json() as { session_id?: string; user_message?: string; system_prompt?: string; tools?: unknown[]; continue?: boolean };
+  const payload = await request.json() as { session_id?: string; user_message?: string; system_prompt?: string; variables?: Record<string, unknown>; tools?: unknown[]; continue?: boolean };
   if (payload.session_id != null && (typeof payload.session_id !== "string" || !payload.session_id.trim())) throw new Error("invalid session_id");
   if (payload.system_prompt != null && typeof payload.system_prompt !== "string") throw new Error("invalid system_prompt");
+  if (payload.variables != null && (typeof payload.variables !== "object" || Array.isArray(payload.variables))) throw new Error("variables must be a JSON object");
   if (payload.tools != null && (!Array.isArray(payload.tools) || payload.tools.length > 64)) throw new Error("invalid tools");
   if (payload.continue) {
     if (!payload.session_id || payload.user_message) throw new Error("continuation requires an existing session and no new user message");
@@ -52,8 +54,9 @@ export async function chatRoute(request: Request, base: string): Promise<Respons
           const path = `/sessions/${encodeURIComponent(sessionId)}`;
           let context = await coreJson<Context>(base, `${path}/context`, { signal });
           if (!payload.continue) {
+            // Save the user input before calling the model so an interrupted reply can be retried.
             await coreJson(base, `${path}/messages`, { method: "POST", signal, body: JSON.stringify({
-              role: "user", content: payload.user_message, system_prompt: payload.system_prompt,
+              role: "user", content: payload.user_message, system_prompt: payload.system_prompt, variables: payload.variables,
               expected_version: context.context_version,
             }) });
             context = await coreJson<Context>(base, `${path}/context`, { signal });
@@ -70,6 +73,7 @@ export async function chatRoute(request: Request, base: string): Promise<Respons
             if (delta.tool_calls) emit("tool_delta", { tool_calls: delta.tool_calls });
           });
           signal.throwIfAborted();
+          // Deltas are only a preview. Commit one validated reply against the input's version.
           await coreJson(base, `${path}/messages`, { method: "POST", signal, body: JSON.stringify({
             ...assistant, expected_version: context.context_version,
           }) });

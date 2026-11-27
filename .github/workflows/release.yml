@@ -15,16 +15,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
         with:
-          components: rustfmt, clippy
+          go-version-file: go.mod
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.0"
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --locked --bin ctx-cache-compressor
+      - run: test -z "$(gofmt -l cmd internal)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build -o dist/bin/ctx-cache-compressor ./cmd/ctx-cache-compressor
       - run: bun install --frozen-lockfile
         working-directory: playground
       - run: bun run check && bun run test && bun run build
@@ -40,25 +40,26 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: linux-amd64
+            goos: linux
+            goarch: amd64
           - os: macos-14
-            target: aarch64-apple-darwin
+            target: darwin-arm64
+            goos: darwin
+            goarch: arm64
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Cache cargo build artifacts
-        uses: Swatinem/rust-cache@v2
+          go-version-file: go.mod
 
       - name: Build release package
         env:
-          TARGET: ${{ matrix.target }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: bash scripts/package_release.sh
 
       - name: Upload workflow artifacts

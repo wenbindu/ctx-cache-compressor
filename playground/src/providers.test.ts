@@ -1,8 +1,12 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isolateChatEnvironment } from "../test/environment";
 import { describe, expect, test } from "bun:test";
 import openai from "../../adapters/openai.lua" with { type: "text" };
 import anthropic from "../../adapters/anthropic.lua" with { type: "text" };
 import { LuaAdapter } from "./lua-adapter";
-import { CompletionAccumulator, streamChat } from "./chat-provider";
+import { applyChatEnvironment, loadChatProvider, CompletionAccumulator, streamChat } from "./chat-provider";
 import { readSse } from "./sse";
 import type { Delta, RequestSpec } from "./provider-types";
 
@@ -115,4 +119,57 @@ test("Anthropic zero-argument tools preserve their initial empty object", () => 
     ]) accumulator.add(adapter.call<Delta>("parse_event", { data }));
     expect(accumulator.complete().tool_calls?.[0].function.arguments).toBe("{}");
   } finally { adapter.close(); }
+});
+
+
+test("CHAT environment controls URL, model, auth and generation with or without a profile", async () => {
+  const restore = isolateChatEnvironment();
+  const directory = await mkdtemp(join(tmpdir(), "chat-env-test-"));
+  const upstream = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(request) {
+    expect(new URL(request.url).pathname).toBe("/env/chat/completions");
+    expect(request.headers.get("authorization")).toBe("Bearer env-chat-key");
+    const body = await request.json() as any;
+    expect(body.model).toBe("env-chat-model");
+    expect(body.max_tokens).toBe(64);
+    expect(body.temperature).toBe(0);
+    return new Response('data: {"choices":[{"delta":{"content":"你好"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {headers:{"content-type":"text/event-stream"}});
+  }});
+  try {
+    Object.assign(Bun.env, {CHAT_ADAPTER:"openai",CHAT_BASE_URL:upstream.url.origin+"/env",CHAT_MODEL:"env-chat-model",CHAT_API_KEY:"env-chat-key",CHAT_MAX_TOKENS:"64",CHAT_TEMPERATURE:"0"});
+    for (const withProfile of [false,true]) {
+      if (withProfile) {
+        const path = join(directory,"chat.json");
+        await Bun.write(path,JSON.stringify({adapter:"anthropic",base_url:"https://example.invalid",credential_file:"missing-key-file",options:{model:"file-model",max_output_tokens:100,temperature:1}}));
+        Bun.env.PLAYGROUND_CHAT_PROVIDER_FILE = path;
+      }
+      const result = await streamChat([{role:"user",content:"你好"}], undefined, AbortSignal.timeout(2000), () => {});
+      expect(result.content).toBe("你好");
+    }
+    Bun.env.CHAT_MODEL = "changed-env-model";
+    expect((await loadChatProvider()).profile.options.model).toBe("changed-env-model");
+    // A returned profile pins its effective settings for an in-flight stream.
+    const pinned = await loadChatProvider();
+    Bun.env.CHAT_MODEL = "newer-env-model";
+    expect((await loadChatProvider()).profile.options.model).toBe("newer-env-model");
+    expect(pinned.profile.options.model).toBe("changed-env-model");
+  } finally {upstream.stop(true);restore();await rm(directory,{recursive:true,force:true});}
+});
+
+test("CHAT numeric environment values validate and blank settings retain profile defaults", () => {
+  const restore = isolateChatEnvironment();
+  const profile = {adapter:"openai",base_url:"https://example.invalid",credential_file:"key.txt",options};
+  try {
+    for (const value of ["-1","1.5","abc"]) {
+      Bun.env.CHAT_MAX_TOKENS = value;
+      expect(() => applyChatEnvironment(profile)).toThrow("CHAT_MAX_TOKENS");
+    }
+    delete Bun.env.CHAT_MAX_TOKENS;
+    for (const value of ["NaN","Infinity","-1","3","abc"]) {
+      Bun.env.CHAT_TEMPERATURE = value;
+      expect(() => applyChatEnvironment(profile)).toThrow("CHAT_TEMPERATURE");
+    }
+    delete Bun.env.CHAT_TEMPERATURE;
+    Bun.env.CHAT_MODEL=" ";Bun.env.CHAT_API_KEY="";
+    expect(applyChatEnvironment(profile)).toEqual(profile);
+  } finally {restore();}
 });

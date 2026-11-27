@@ -16,15 +16,42 @@ async function readLimited(path: string, limit: number): Promise<string> {
   return text;
 }
 
+/** The same CHAT_* settings work with or without a JSON profile. */
+export function applyChatEnvironment(base: Profile): Profile {
+  const profile = { ...base, options: { ...base.options } };
+  const value = (name: string) => Bun.env[name]?.trim();
+  profile.adapter = value("CHAT_ADAPTER") || profile.adapter;
+  profile.base_url = value("CHAT_BASE_URL") || profile.base_url;
+  profile.options.model = value("CHAT_MODEL") || profile.options.model;
+  const maxTokens = value("CHAT_MAX_TOKENS");
+  if (maxTokens) {
+    if (!/^[0-9]+$/.test(maxTokens) || !Number.isSafeInteger(Number(maxTokens)) || Number(maxTokens) < 1)
+      throw new Error("CHAT_MAX_TOKENS must be a positive integer");
+    profile.options.max_output_tokens = Number(maxTokens);
+  }
+  const temperature = value("CHAT_TEMPERATURE");
+  if (temperature) {
+    const n = Number(temperature);
+    if (!Number.isFinite(n) || n < 0 || n > 2)
+      throw new Error("CHAT_TEMPERATURE must be a finite number between 0 and 2");
+    profile.options.temperature = n;
+  }
+  if (value("CHAT_API_KEY")) {
+    profile.credential_env = "CHAT_API_KEY";
+    delete profile.credential_file;
+  }
+  return profile;
+}
+
 export async function loadChatProvider(path = Bun.env.PLAYGROUND_CHAT_PROVIDER_FILE): Promise<Loaded> {
   try {
     const text = path ? await readLimited(path, 64 * 1024) : JSON.stringify({
-      adapter: "openai", base_url: Bun.env.CHAT_BASE_URL || "https://api.deepseek.com",
+      adapter: "openai", base_url: "https://api.deepseek.com",
       credential_env: "CHAT_API_KEY", options: {
-        model: Bun.env.CHAT_MODEL || "deepseek-v4-flash", max_output_tokens: 4096, temperature: 0.7,
+        model: "deepseek-v4-flash", max_output_tokens: 4096, temperature: 0.7,
       },
     });
-    const profile = JSON.parse(text) as Profile;
+    let profile = JSON.parse(text) as Profile;
     if (!profile || typeof profile !== "object" || Array.isArray(profile)
       || Object.keys(profile).some(key => !["adapter", "base_url", "credential_env", "credential_file", "options"].includes(key))
       || typeof profile.adapter !== "string" || !profile.adapter.trim()
@@ -32,18 +59,20 @@ export async function loadChatProvider(path = Bun.env.PLAYGROUND_CHAT_PROVIDER_F
       || (profile.credential_env != null && typeof profile.credential_env !== "string")
       || (profile.credential_file != null && typeof profile.credential_file !== "string"))
       throw new Error("invalid provider profile");
+    profile = applyChatEnvironment(profile);
     const url = new URL(profile.base_url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
       throw new Error("invalid provider base_url");
     if (profile.credential_env && profile.credential_file) throw new Error("choose one credential source");
     if (typeof profile.options?.model !== "string" || !profile.options.model.trim()
-      || !Number.isInteger(profile.options.max_output_tokens) || profile.options.max_output_tokens <= 0)
+      || !Number.isSafeInteger(profile.options.max_output_tokens) || profile.options.max_output_tokens <= 0
+      || (profile.options.temperature != null && (typeof profile.options.temperature !== "number" || !Number.isFinite(profile.options.temperature) || profile.options.temperature < 0 || profile.options.temperature > 2)))
       throw new Error("model and positive max_output_tokens are required");
     const parent = path ? dirname(resolve(path)) : process.cwd();
     const script = profile.adapter === "openai" ? openai : profile.adapter === "anthropic" ? anthropic
       : await readLimited(resolve(parent, profile.adapter), 64 * 1024);
     if (profile.credential_file) profile.credential_file = resolve(parent, profile.credential_file);
-    const fingerprint = `${path ?? "env"}\n${text}\n${script}`;
+    const fingerprint = `${path ?? "env"}\n${JSON.stringify(profile)}\n${script}`;
     if (current?.fingerprint === fingerprint) return current;
     const adapter = new LuaAdapter(script);
     try {
@@ -71,6 +100,8 @@ export async function chatProviderInfo() {
       : profile.credential_env ? !!Bun.env[profile.credential_env] : false };
 }
 
+// Provider deltas can split text and tool arguments at arbitrary boundaries.
+// Only complete() produces a message that may be committed to the context cache.
 export class CompletionAccumulator {
   private text = "";
   private reasoning = "";
@@ -96,6 +127,7 @@ export class CompletionAccumulator {
       if (!Array.isArray(delta.tool_calls) || this.finishReason) throw new Error("invalid tool delta");
       for (const part of delta.tool_calls) {
         if (!Number.isInteger(part.index) || part.index < 0 || part.index > 127) throw new Error("invalid tool index");
+        // The index identifies fragments before the provider has supplied a call ID.
         const call = this.calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
         if (part.id != null) {
           if (typeof part.id !== "string" || (call.id && call.id !== part.id)) throw new Error("tool ID changed mid-stream");
@@ -122,6 +154,7 @@ export class CompletionAccumulator {
   get ended(): boolean { return this.done; }
 
   complete(): Message {
+    // EOF alone is not success: both the end marker and a normal finish reason are required.
     if (!this.done || !["stop", "tool_calls"].includes(this.finishReason ?? ""))
       throw new Error("stream was interrupted, truncated, or did not finish normally; retry continuation");
     const calls = [...this.calls.entries()].sort((a, b) => a[0] - b[0]).map(([, value]) => value);

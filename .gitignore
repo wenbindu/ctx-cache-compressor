@@ -1,4 +1,4 @@
-# Rust build and release artifacts
+# Local build and release artifacts
 /target/
 /dist/
 /.run/
@@ -60,3 +60,12 @@ Desktop.ini
 /data/reports/real_jsonl_summary_eval.md
 /data/reports/threshold_compare_*.json
 /data/reports/threshold_compare_*.md
+
+# Local Go cache (optional)
+/.gocache/
+
+# Temporary Bun compiled executables
+*.bun-build
+
+# Local copyright application materials
+/软件著作权申请资料/

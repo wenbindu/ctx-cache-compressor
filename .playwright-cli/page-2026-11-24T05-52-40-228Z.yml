@@ -1,0 +1,57 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - generic [ref=e3]:
+      - link "ctx-cache-compressor" [ref=e4] [cursor=pointer]:
+        - /url: /
+      - navigation "Playground" [ref=e5]:
+        - link "对话压缩" [ref=e6] [cursor=pointer]:
+          - /url: /
+        - link "上下文差分" [ref=e7] [cursor=pointer]:
+          - /url: /diff
+      - generic [ref=e8]:
+        - generic [ref=e9]: 服务正常
+        - button "切换配色" [ref=e12] [cursor=pointer]: 深色
+  - main [ref=e13]:
+    - generic [ref=e14]:
+      - heading "上下文差分" [level=1] [ref=e15]
+      - generic [ref=e16]:
+        - button "载入示例" [ref=e17] [cursor=pointer]
+        - button "追加一轮" [ref=e18] [cursor=pointer]
+        - button "校验回放" [disabled]
+        - button "导出 JSONL" [disabled]
+    - generic [ref=e19]:
+      - complementary [ref=e20]:
+        - generic [ref=e21]:
+          - heading "轮次" [level=2] [ref=e23]
+          - generic [ref=e24]: 暂无数据
+          - generic [ref=e26]: —
+      - generic [ref=e27]:
+        - generic [ref=e28]:
+          - generic [ref=e29]:
+            - heading "输入详情" [level=2] [ref=e31]
+            - group "请求"
+          - generic "输入差分统计" [ref=e32]:
+            - generic [ref=e33]:
+              - term [ref=e34]: 轮次 / 请求
+              - definition [ref=e35]: 0 / 0
+            - generic [ref=e36]:
+              - term [ref=e37]: 输入原文
+              - definition [ref=e38]: —
+            - generic [ref=e39]:
+              - term [ref=e40]: 快照 / 补丁
+              - definition [ref=e41]: —
+            - generic [ref=e42]:
+              - term [ref=e43]: 减少比例
+              - definition [ref=e44]: —
+            - generic [ref=e45]:
+              - term [ref=e46]: 耗时
+              - definition [ref=e47]: —
+          - tablist "上下文视图" [ref=e48]:
+            - tab "变化对照" [selected] [ref=e49] [cursor=pointer]
+            - tab "本轮 JSON" [ref=e50] [cursor=pointer]
+            - tab "完整输入" [ref=e51] [cursor=pointer]
+            - tab "对话与工具" [ref=e52] [cursor=pointer]
+          - tabpanel "变化对照" [ref=e53]:
+            - paragraph [ref=e54]: 暂无数据
+        - group [ref=e55]:
+          - generic "编辑下一轮" [ref=e56] [cursor=pointer]

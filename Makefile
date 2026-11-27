@@ -1,49 +1,17 @@
-.PHONY: install build build-local build-playground start stop restart status logs run test check docker-build docker-up docker-down clean
-
-install:
-	./service.sh install
-
-build:
-	./service.sh build
-
+.PHONY: install build build-local build-playground start stop restart status logs run test check bench docker-build docker-up docker-down
+install build start stop restart status logs check bench:
+	./service.sh $@
 build-local:
-	./service.sh build-rust
-
+	./service.sh build-go
 build-playground:
 	./service.sh build-playground
-
-start:
-	./service.sh start
-
-stop:
-	./service.sh stop
-
-restart:
-	./service.sh restart
-
-status:
-	./service.sh status
-
-logs:
-	./service.sh logs
-
 run:
-	cargo run --locked --bin ctx-cache-compressor
-
+	go run ./cmd/ctx-cache-compressor
 test:
-	cargo test --locked
-
-check:
-	./service.sh check
-
+	go test -race ./...
 docker-build:
 	docker build --tag ctx-cache-compressor:local .
-
 docker-up:
 	docker compose up --build --detach
-
 docker-down:
 	docker compose down
-
-clean:
-	cargo clean

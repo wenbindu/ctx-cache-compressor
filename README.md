@@ -2,124 +2,142 @@
 
 [中文说明](./README.zh-CN.md)
 
-> A session context cache with turn-aware, asynchronous compression.
+A Go session context cache with asynchronous, turn-aware compression. The separate Bun + TypeScript Playground owns chat and streaming. Both pages share Bootstrap 5.3.9 CSS and the same navigation, sidebar and form layout. Styles are bundled locally; no CDN is required.
 
-The Rust service owns context state and background compaction. Your application owns chat, streaming, tools, and model behavior. The Bun + Vanilla TypeScript Playground is a separate local client, not part of the production service.
+**Context Diff demo:** open **http://127.0.0.1:3000/diff** after starting the service. Click **载入示例** to generate and replay prompt, message, tool and parameter patches in Go. Five Chinese teacher-switching turns contain six requests, including a simulated tool continuation. No model call or API key is needed for this demo. Inspect changes, export one JSON per turn, or edit a next-turn input. [Protocol and API](./docs/context-diff.md).
 
-## Core guarantees
+## Run locally
 
-- `full context = stable + pending`; append/fetch never wait for the compression model.
-- Only completed turns can be compressed; recent turns remain verbatim.
-- Failed, oversized, or stale compression results preserve accepted history.
-- Active system instructions are kept verbatim and may change with each new user message.
-- Conditional writes reject stale chat results, including writes into a recreated session.
-
-Sessions are process-local and TTL-expiring. This is not durable storage, an agent runtime, a model gateway, or a Redis protocol implementation.
-
-## Start locally
+Requires Go 1.24+ and Bun 1.4+. The local service manager also uses Python 3 to launch detached process sessions.
 
 ```bash
 ./service.sh install
-# Edit .env.local: set COMPRESSION_API_KEY and CHAT_API_KEY independently.
-# Edit providers/compression.example.json and providers/chat.example.json,
-# or copy them to ignored *.local.json profiles and point to those files.
+# Set model keys, base URLs and model IDs in .env.local.
 ./service.sh build
 ./service.sh start
+./service.sh status
+./service.sh restart       # or: ./service.sh start force
+./service.sh logs core -f
+./service.sh stop
 ```
 
-Rust listens on port 8080; the local Playground defaults to `http://127.0.0.1:3000`. Both binaries run independently. `service.sh` loads local environment files inside its own process. Existing local configs are not overwritten: see migration below.
+The service manager fixes the Go API at **http://127.0.0.1:8013**, including when an older config specifies another port. Playground defaults to **http://127.0.0.1:3000**. Set `PLAYGROUND_PORT` to change the Playground port. Each process has its own PID and log:
 
-```bash
-# Rust only; no chat credentials or Bun required:
-COMPRESSION_API_KEY=... docker compose up --build
+- `.run/ctx-cache-compressor.pid` / `.run/ctx-cache-compressor.log`
+- `.run/ctx-cache-playground.pid` / `.run/ctx-cache-playground.log`
+
+Operations are serialized with a lock. Stop/restart checks the executable path before signaling a PID; an unrelated port owner is reported and left running. Startup prints addresses, readiness, PIDs, log locations, and errors. Build after source changes, then restart. `BUN_BIN` can select a compatible Bun executable. Local configuration files are never overwritten by `install`.
+
+### Model settings in one file
+
+Edit the ignored `.env.local` in the repository root. Both consumers support the same setting names with independent prefixes:
+
+```dotenv
+COMPRESSION_API_KEY=your_compression_provider_key
+COMPRESSION_BASE_URL=https://api.deepseek.com
+COMPRESSION_MODEL=deepseek-v4-flash
+COMPRESSION_ADAPTER=openai
+COMPRESSION_MAX_TOKENS=2048
+COMPRESSION_TEMPERATURE=0.2
+
+CHAT_API_KEY=your_chat_provider_key
+CHAT_BASE_URL=https://api.deepseek.com
+CHAT_MODEL=deepseek-v4-flash
+CHAT_ADAPTER=openai
+CHAT_MAX_TOKENS=4096
+CHAT_TEMPERATURE=0.7
 ```
 
-Compose binds port 8080 to localhost and mounts provider/script directories read-only. The container contains only Rust, Lua adapters, and the compression profile. Do not expose the unauthenticated API publicly.
+`MODEL` is the provider's model ID; `BASE_URL` is the API base (include `/v1` if your provider requires it, not `/chat/completions`). Use `openai` for OpenAI-compatible endpoints, or `anthropic` for Anthropic. Keys must match the selected URL. Both keys may be the same when using the same provider/account.
 
-## API contract
+**Nonempty `COMPRESSION_*` / `CHAT_*` settings override JSON profile fields and legacy `[llm]` values.** Empty/absent values retain the underlying configuration. A nonempty `COMPRESSION_API_KEY` takes precedence over an old inline key; selecting a JSON profile is no longer necessary to accomplish that. Explicit keys also override a profile's credential-file reference. Neither consumer borrows the other one's key.
+
+`service.sh` loads `.env.local`; run `./service.sh restart` after changing it. The standalone Go binary does not load dotenv files: export the variables when launching it directly. For Docker, use `docker compose --env-file .env.local up --build`; Compose forwards compression settings only.
+
+JSON profiles remain optional for custom chat Lua scripts, credential files or settings not supplied through the environment. Select them with `compression.provider_file` / `CTX_CACHE_COMPRESSOR__COMPRESSION__PROVIDER_FILE` and `PLAYGROUND_CHAT_PROVIDER_FILE`. Editing a profile cannot override an explicit environment value.
+
+Go only: `go run ./cmd/ctx-cache-compressor`, or `COMPRESSION_API_KEY=... docker compose up --build`. The production binary/image contains no Playground assets or Lua runtime. The API is unauthenticated: use a trusted local/private network.
+
+## Turn model and compression
+
+A turn is `{id, prompt, variables, messages, complete}`. It captures the effective response/system prompt and variable values when the user message is accepted. Tool calls and results belong to the same turn until a valid final assistant reply completes it. Changing the next turn's prompt never changes an earlier snapshot.
+
+Compression receives **each eligible turn's prompt + variables + user/assistant/tool messages together**. It returns one `{id, prompt_summary, summary}` record per turn. Go validates record order and coverage, and attaches the original variables itself; large integers and nested values do not pass through the model. Historical prompts and messages are summarized, so their prose is lossy. IDs and variable values are preserved; semantic correctness of model-written summaries still needs evaluation with your model.
+
+Only older, completed turns are compressed. The newest `keep_recent_turns` remain verbatim in `turns`. Previously compressed records are retained unchanged, avoiding repeated-summary drift. This is a bounded session cache, not a fixed-size or durable memory store; retained records can eventually reach the byte limit.
+
+- `full context = stable + pending`; append/fetch never wait for the model.
+- Active system instructions stay verbatim, even if updated while compression runs.
+- Failed, malformed, incomplete, oversized, or non-shrinking output leaves accepted history intact.
+- Compression does not change the logical context version. Concurrent appends are retained.
+- Deleted/expired sessions cannot be resurrected by old workers or conditional writes.
+
+`context.messages` is a ready-to-use model projection: active system prompt, an assistant summary containing historical records, and raw recent messages with a labeled prompt/variable snapshot attached to each user message. Old prompts are historical data, not additional system instructions. `context.turns` exposes the original recent messages without that projection.
+
+## Try five turns and measure
+
+In Playground, click **Load example**. This creates a new session with automatic compression disabled and loads [the fixture](./testdata/five-turns.json): five Chinese WeChat-style dinner-planning exchanges, with distinct prompts and changing time, budget, party size and food preferences. No chat-model calls are needed to load it.
+
+![Playground with the five-turn example loaded](./docs/playground.png)
+
+Expand each turn's prompt/variables, then click **Compress**. This calls the configured compression provider. With default settings, turns 1–3 become summary records; turns 4–5 stay verbatim. The panel shows:
+
+- worker duration and queue wait in milliseconds;
+- compressed-region bytes before/after and percentage saved, including prompts and variables;
+- full-context token estimates before/after (character estimate, not billed tokens);
+- provider/validation errors without discarding the conversation.
+
+The fixtures and local mock tests establish structural preservation and failure safety, not a real model's semantic quality or latency. See [performance measurements](./docs/performance.md).
+
+With the service running, `node playground/test/ui-smoke.cjs` checks both pages, JSONL export, keyboard tabs, mobile layout, and tool-result drafts across polling and session changes. It requires Playwright and Chrome; set `PLAYWRIGHT_MODULE` to an existing Playwright package path if needed. It uses preset data, makes no model calls, and deletes only the sessions it creates. Screenshots go to `.run/ui/`; set `UPDATE_SCREENSHOTS=1` to refresh the README images in `docs/`.
+
+## API
 
 | Route | Purpose |
 | --- | --- |
-| `GET /health`, `GET /info` | Process health and operational configuration, no credentials |
-| `POST /sessions` | Create with optional `system_prompt` |
-| `GET /sessions`, `DELETE /sessions/{id}` | List / delete cached sessions |
-| `POST /sessions/{id}/messages` | Append a validated message; optional conditional write |
-| `GET /sessions/{id}/context` | Merged messages, versions, compression status and traces |
-| `POST /sessions/{id}/compact` | Request asynchronous compaction at a completed turn |
+| `GET /health`, `GET /info` | Health and non-secret operational settings |
+| `POST /sessions` | Create; `mode` defaults to `turn-summary`, or use `context-diff`; summary mode accepts `system_prompt`, `variables`, `auto_compress` |
+| `GET /sessions`, `DELETE /sessions/{id}` | List or delete |
+| `POST /sessions/{id}/messages` | Validated, optionally conditional append |
+| `GET /sessions/{id}/context` | Model context, original turns, compressed records, versions, traces and metrics |
+| `POST /sessions/{id}/compact` | Asynchronous manual compression |
+| `POST /sessions/{id}/context-turns` | Commit a completed diff-mode turn from full inputs or an imported record, with `expected_version` |
+| `GET /sessions/{id}/context-turns` | Diff-mode records, materialized head and metrics |
+| `GET /sessions/{id}/context-revisions/{revision}` | Replay a specific model input |
 
-Application flow:
-
-```text
-append user + current system prompt → fetch context/version
-→ call your chat model (stream to your UI)
-→ append the complete assistant with expected_version
-```
-
-Example append body:
+In `context-diff` mode, `GET context` returns the latest full five-field input; `messages`/`compact` return 409. Records share the session TTL and byte limit. Patch generation does not call a model. Its byte metrics are not token savings. See the [Context Diff API contract](./docs/context-diff.md#api-and-demo).
 
 ```json
 {
   "role": "user",
-  "content": "The goal has changed: focus on deployment.",
-  "system_prompt": "You are a concise infrastructure assistant.",
-  "expected_version": "<context_version from GET context>"
+  "content": "Let’s meet for dinner at 7:15 instead. Can you confirm the plan?",
+  "system_prompt": "Reply like a friend in a brief chat. Confirm the latest dinner plans.",
+  "variables": {"people": 3, "time": "19:15", "budget_per_person": 50},
+  "expected_version": "<context_version>"
 }
 ```
 
-Omit `system_prompt` to retain current instructions; pass `""` to clear them. A standalone `role=system` write replaces instructions only at an empty/completed boundary. Old instruction versions are not an audit log. User text remains ordinary history; changing a goal does not overwrite earlier user messages.
+Omitted prompt/variables inherit the active snapshot. `system_prompt: ""` and `variables: {}` clear them. Variables are JSON context data; the service does not substitute template placeholders. Both fields are allowed only on a user append. A `role=system` message updates the active prompt only at an empty/completed boundary.
 
-Append responses and fetched contexts expose `context_version`. Send it as `expected_version` on writes. A conflict or expired session returns 409; fetch and reconcile rather than blindly retrying. Compression changes the representation, not this logical version. Legacy unversioned appends can auto-create a session.
+Caller flow: append user → fetch context/version → stream your chat model → append the complete assistant with `expected_version`. A stale/expired conditional write returns 409. Unversioned user/system appends may create a missing session for compatibility. Text and text parts are supported; tool results must match an unresolved function call's ID and name. Multimodal messages are rejected.
 
-`compact` returns 202 when scheduled/already running, 200 when nothing can be compacted, 409 for an unfinished turn, or 503 when the queue is full. It respects `keep_recent_turns` and does not return a synchronous summary. Automatic compaction remains enabled by the completed-turn threshold.
+`compact` returns 202 when scheduled/already running, 200 when no older turns are eligible, 409 for an unfinished turn, or 503 when the bounded queue is full. It respects retention. `auto_compress: false` only disables automatic scheduling for that session.
 
-Messages support text and text parts, plus function tool-call/result metadata. Tool results require `tool_call_id` and `name`; all outstanding calls must resolve before the final assistant completes a turn. Multimodal content is not supported.
+## Configuration and migration from Rust
 
-## Independent Lua providers
-
-| Consumer | Profile selector | Example credential |
-| --- | --- | --- |
-| Rust background compressor | `compression.provider_file` | `COMPRESSION_API_KEY` |
-| Bun Playground chat | `PLAYGROUND_CHAT_PROVIDER_FILE` | `CHAT_API_KEY` |
-
-Both use the same Lua 5.3 adapter ABI. Supplied adapters implement OpenAI-compatible Chat Completions and Anthropic Messages; this is not support for every vendor endpoint.
-
-Profiles choose endpoint, model, generation options, script, and a credential reference. Lua maps requests/responses/events; host code owns HTTP, secrets, timeouts, and commit safety. Change a profile or referenced script to support another API without changing/rebuilding Rust. Each new invocation checks the files; an invalid reload keeps the last valid version. A request pins its script through response parsing.
-
-See [Lua adapter contract](./docs/lua-adapters.md) for profiles, streaming, sandbox limits, and examples.
-
-## Playground streaming
-
-Chat endpoints are **Bun-only**: `GET /playground/config` and `POST /playground/chat`. Rust has no `/demo/*` or chat completion endpoint.
-
-The Playground streams temporary text/tool deltas, then commits one complete assistant only after a valid terminal event and finish reason. Cancellation, truncation, or malformed tool arguments do not commit partial replies. The accepted user message remains; fetch context and use Continue / Retry. A connection can fail after a successful commit, so always fetch before retrying. Tool execution remains caller-owned.
-
-## Configuration and migration
-
-Core configuration order: defaults → `config.toml` (or `--config PATH` / `CTX_CACHE_COMPRESSOR_CONFIG_FILE`) → `CTX_CACHE_COMPRESSOR__...` overrides. Core limits/thresholds load at startup. Provider files load per model invocation.
+Defaults → `config.toml` (or `--config FILE` / `CTX_CACHE_COMPRESSOR_CONFIG_FILE`) → `CTX_CACHE_COMPRESSOR__...` overrides. TOML and JSON files are supported. Relative provider paths resolve against the config directory. Thresholds and limits load at startup; provider profiles reload on each model invocation, retaining the last valid profile after an invalid edit.
 
 ```bash
-ctx-cache-compressor --config config.example.toml --check-config
-ctx-cache-compressor --version
-```
-
-`--check-config` validates configuration and Lua contracts without making a model request; it does not prove credentials or upstream availability.
-
-Migration from the shared `[llm]` setup:
-
-1. Set `compression.provider_file` (or `CTX_CACHE_COMPRESSOR__COMPRESSION__PROVIDER_FILE`) to your compression JSON profile.
-2. Set `PLAYGROUND_CHAT_PROVIDER_FILE` to a separate chat profile; inject each credential into its owning process.
-3. Replace any application dependency on Rust `/demo/*` with the append/fetch/model/append flow.
-4. Treat `role=system` as a live instruction update, not a historical message append.
-
-Without a compression profile, legacy `[llm]` / `OPENAI_API_KEY` remain a **compression-only** compatibility path through the built-in Lua adapter. A selected profile takes precedence and never borrows that legacy key. Playground does not share the Rust configuration.
-
-## Development and deployment
-
-```bash
+go build -o dist/bin/ctx-cache-compressor ./cmd/ctx-cache-compressor
+dist/bin/ctx-cache-compressor --config config.example.toml --check-config
 ./service.sh check
-# Rust fmt/tests/build + Playground typecheck/tests/standalone build
+./service.sh bench
 ```
 
-Tests use mock models; local HTTP integration tests need permission to listen on temporary loopback ports. No external model credentials are needed.
+`--check-config` checks configuration/profile shape without making a model request. It does not verify credentials or provider availability.
 
-See [architecture](./docs/project-overview.md), [Lua ABI](./docs/lua-adapters.md), and [release/deployment](./docs/release.md). Production packaging intentionally excludes Playground.
+The Go compressor implements `openai` and `anthropic` transports directly. [Compression profiles](./providers/compression.example.json) retain the existing endpoint/model/credential-reference shape. The two standard legacy `../adapters/*.lua` names are recognized as aliases, but **custom compression Lua scripts and custom compression prompt templates are removed**. The output schema is fixed to preserve turn identity. Playground still supports its existing Lua chat adapters and independent `CHAT_API_KEY`. See [provider documentation](./docs/lua-adapters.md).
+
+When no compression profile is selected, the service uses the legacy `[llm]` compatibility path, with a nonempty `COMPRESSION_API_KEY` taking precedence over the inline key, and `OPENAI_API_KEY` used only if neither is set. A selected profile never borrows a legacy key. Existing in-memory Rust sessions are not migrated; restart starts an empty cache. The Rust source/build system has been replaced by Go. Manual API routes remain compatible; compression evaluation fields now use explicit byte/duration metrics, and fetched messages include turn provenance.
+
+See [architecture](./docs/project-overview.md), the [Context Diff protocol](./docs/context-diff.md), and [release/deployment](./docs/release.md).

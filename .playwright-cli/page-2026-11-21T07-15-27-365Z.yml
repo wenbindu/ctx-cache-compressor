@@ -1,0 +1,102 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - link "Δ Context Diff v1" [ref=e3] [cursor=pointer]:
+      - /url: /diff
+      - generic [ref=e4]: Δ
+      - text: Context Diff
+      - generic [ref=e5]: v1
+    - navigation [ref=e6]:
+      - generic [ref=e7]: ● Go 服务正常 · 8013
+      - link "聊天 Playground ↗" [ref=e8] [cursor=pointer]:
+        - /url: /
+  - main [ref=e9]:
+    - generic [ref=e10]:
+      - generic [ref=e11]:
+        - paragraph [ref=e12]: 动态上下文 · 无损差分
+        - heading "每一轮，都知道改了什么。" [level=1] [ref=e13]
+        - paragraph [ref=e14]: 首轮保留完整输入，后续记录 prompt、messages、tools 和参数的变化。
+      - generic [ref=e15]:
+        - button "运行 5 轮演示" [ref=e16] [cursor=pointer]
+        - button "逐轮追加" [disabled] [ref=e17]
+    - paragraph [ref=e18]: 中文老师切换示例 · 回复和工具结果为预设内容 · Go 现场生成差分并校验回放，无需调用模型。
+    - status [ref=e19]: 回放校验通过：6 次请求均与原始输入一致。
+    - region "差分性能" [ref=e20]:
+      - generic [ref=e21]:
+        - generic [ref=e22]: 完成轮次 / 请求
+        - strong [ref=e23]: 5 / 6
+      - generic [ref=e24]:
+        - generic [ref=e25]: 完整输入累计
+        - strong [ref=e26]: 6.17 KB
+      - generic [ref=e27]:
+        - generic [ref=e28]: 快照 + Patch
+        - strong [ref=e29]: 3.42 KB
+      - generic [ref=e30]:
+        - generic [ref=e31]: 输入存储节省
+        - strong [ref=e32]: 44.6%
+      - generic [ref=e33]:
+        - generic [ref=e34]: 生成与校验累计
+        - strong [ref=e35]: 36.39 ms
+    - paragraph [ref=e36]: 字节统计仅比较输入表示，不含回复、外层元数据及额外缓存的最新完整输入；不是总内存、模型 token 或费用节省。
+    - generic [ref=e37]:
+      - complementary [ref=e38]:
+        - generic [ref=e39]:
+          - text: 会话时间线
+          - generic [ref=e40]: 7cf983d67134
+        - generic [ref=e41]:
+          - button "01 语文老师 1 次请求 · 完整快照" [ref=e190] [cursor=pointer]:
+            - generic [ref=e191]: "01"
+            - strong [ref=e192]: 语文老师
+            - text: 1 次请求 · 完整快照
+          - button "02 历史老师 2 次请求 · 增量 Patch" [ref=e193] [cursor=pointer]:
+            - generic [ref=e194]: "02"
+            - strong [ref=e195]: 历史老师
+            - text: 2 次请求 · 增量 Patch
+          - button "03 数学 · 提示 1 次请求 · 增量 Patch" [ref=e196] [cursor=pointer]:
+            - generic [ref=e197]: "03"
+            - strong [ref=e198]: 数学 · 提示
+            - text: 1 次请求 · 增量 Patch
+          - button "04 数学 · 核对 1 次请求 · 增量 Patch" [ref=e199] [cursor=pointer]:
+            - generic [ref=e200]: "04"
+            - strong [ref=e201]: 数学 · 核对
+            - text: 1 次请求 · 增量 Patch
+          - button "05 回到语文 1 次请求 · 增量 Patch" [ref=e202] [cursor=pointer]:
+            - generic [ref=e203]: "05"
+            - strong [ref=e204]: 回到语文
+            - text: 1 次请求 · 增量 Patch
+        - generic [ref=e42]:
+          - button "校验全部回放" [ref=e43] [cursor=pointer]
+          - button "导出 JSONL" [ref=e44] [cursor=pointer]
+      - generic [ref=e45]:
+        - generic [ref=e46]:
+          - generic [ref=e47]:
+            - paragraph [ref=e48]: INPUT REVISION 3 · PATCH
+            - heading "第 2 轮 · 历史老师" [level=2] [ref=e134]
+          - generic [ref=e78]:
+            - button "请求 2" [ref=e205] [cursor=pointer]
+            - button "请求 3" [ref=e206] [cursor=pointer]
+        - paragraph [ref=e50]: 角色切换，启用历史工具；同一轮记录工具调用前后的两次请求。
+        - generic [ref=e51]:
+          - generic [ref=e207]: prompt 未变
+          - generic [ref=e208]: messages 已变化
+          - generic [ref=e209]: tools 未变
+          - generic [ref=e210]: parameters 已变化
+          - generic [ref=e211]: inputs 未变
+        - tablist "上下文视图" [ref=e52]:
+          - tab "变化对照" [ref=e53] [cursor=pointer]
+          - tab "本轮 JSON" [ref=e54] [cursor=pointer]
+          - tab "还原后的完整输入" [ref=e55] [cursor=pointer]
+          - tab "对话与工具" [selected] [ref=e56] [cursor=pointer]
+        - generic [ref=e57]:
+          - generic [ref=e234]:
+            - generic [ref=e235]: 用户
+            - text: 那他是唐朝人吧？认识杜甫吗？
+          - generic [ref=e236]:
+            - text: 请求 2 · 模拟工具调用
+            - generic [ref=e237]: "[ { \"id\": \"history-call-1\", \"type\": \"function\", \"function\": { \"name\": \"lookup_history\", \"arguments\": \"{\\\"topic\\\":\\\"李白与杜甫是否相识\\\"}\" } } ]"
+          - generic [ref=e238]:
+            - generic [ref=e239]: 老师 · 预设回复
+            - text: 是呀，他们认识，还一起出游过。
+          - generic [ref=e240]: 工具结果（模拟） · lookup_history 模拟工具结果：李白是唐代诗人，与杜甫相识，曾共同游历。
+    - group [ref=e59]:
+      - generic "自己修改下一轮输入" [ref=e60] [cursor=pointer]
+    - generic [ref=e61]: ctx-cache-compressor · Go API :8013 · 首轮快照 / 后续差分 / 完整输入可回放

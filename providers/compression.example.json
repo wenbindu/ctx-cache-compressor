@@ -1,10 +1,10 @@
 {
-  "adapter": "../adapters/openai.lua",
+  "adapter": "openai",
   "base_url": "https://api.deepseek.com",
   "credential_env": "COMPRESSION_API_KEY",
   "options": {
     "model": "deepseek-v4-flash",
-    "max_output_tokens": 1024,
+    "max_output_tokens": 2048,
     "temperature": 0.3
   }
 }

@@ -1,6 +1,6 @@
 -- wrk script for concurrent append load against ctx-cache-compressor
 -- usage:
--- SESSION_COUNT=1000 wrk -t4 -c1000 -d30s -s scripts/append_load.lua http://127.0.0.1:8080
+-- SESSION_COUNT=1000 wrk -t4 -c1000 -d30s -s scripts/append_load.lua http://127.0.0.1:8013
 
 math.randomseed(os.time())
 

@@ -1,82 +1,43 @@
-# 架构与产品边界
+# Go 架构与迁移说明
 
-[English](./project-overview.md)
+原 Rust 实现的模块覆盖会话、轮次校验、压缩规划、异步调度、API 和 Lua 协议适配。主要问题是系统提示词只有当前值：更新后无法知道旧回复对应的提示词。
 
-## 设计结论
+Go 的 `internal/cache` 管理会话、轮次、HTTP 和后台压缩；`internal/contextdiff` 管理无损差分；`internal/provider` 管理原生 OpenAI/Anthropic 协议；`internal/config` 管理 TOML/JSON 与环境覆盖。Playground 继续独立负责流式聊天、Lua 聊天适配、模拟工具结果和调试。
 
-将项目定位为**有状态的上下文工具**，不是聊天服务。会话 ID、TTL、增量追加、获取上下文和异步压缩共同构成清晰的状态型契约。如果未来调用方只需要 `compress(messages)`，可以另加无状态入口，但当前没有实现，也不需要为此破坏现有缓存模型。
+每轮存储 `id / prompt / variables / messages / complete`。接受 user 时记录当时的提示词和变量；全部工具调用得到结果且最终 assistant 完成后，才可压缩。旧轮次不可变，新的 prompt 不会回写旧轮次。
 
-演进方向是：Rust 内嵌 HTML → 独立 Bun Playground → Rust 移除聊天编排。Lua 是协议适配点，不是新的 Agent 运行时。
+模型输入是逐轮对应的提示词、变量和完整消息；输出是逐轮 `id / prompt_summary / summary`。Go 检查数量、顺序、ID 和非空内容，再附回该轮原始变量。摘要必须缩小，否则保留原文。变量使用 `json.RawMessage`，不会将大整数转为 float。提示词和消息摘要依然有损，语义质量需评估真实模型。
 
-```text
-业务应用 / 本地 Playground
-  ├─ append、fetch、compact ──► Rust 上下文服务
-  │                              └─ 有界压缩调度器
-  │                                  └─ 压缩 profile + Lua → 模型
-  └─ 聊天 profile + Lua → 流式聊天模型
-       └─ 完整 assistant + expected_version → Rust append
-```
+会话表和单会话分别有锁，网络调用期间不持有会话锁。调度器限制执行中和排队中的任务数量，队列满时立即返回。后台任务只替换选中旧轮次的前缀，保留期间新增的 pending 后缀和当前提示词。失败、超时、会话删除时不写回。逻辑版本由会话随机代号和递增修订号组成；压缩不改变该版本，旧流式请求不能写入重建会话。
 
-业务应用完全可以用自己的聊天 SDK。聊天 Lua 是 Playground 的示例实现，不是使用核心服务的前提。
+fetch 返回原始保留轮次 `turns`、历史压缩记录 `compressed_memory` 和可给聊天模型使用的 `messages`。后者在 user 内容中加上历史提示词/变量标记，避免把旧提示词作为新的 system 指令。活动 system 原文保留。
 
-## 职责划分
+已压缩记录不重复摘要，避免摘要递归漂移；存储仍随记录增长，达到字节上限会拒绝新写入。会话仅在进程内保存，有 TTL，不是持久化数据库。
 
-| 关注点 | 归属 |
-| --- | --- |
-| 消息结构、顺序、会话容量和 TTL | Rust 会话服务 |
-| 当前指令、版本、stable/pending 一致性 | Rust 会话服务 |
-| 压缩选择、压缩提示词、重试、安全替换 | Rust 压缩器 |
-| 厂商请求格式、鉴权 header 描述、响应 / 事件映射 | 运维安装的 Lua |
-| HTTP、读取凭据、重定向策略、资源与超时限制 | Rust / Bun 宿主 |
-| 聊天提示词、流式 UI、工具执行、聊天重试 | 业务应用 / 本地 Playground |
+简化内容：Go 压缩端去掉 Lua VM、自定义压缩脚本、递归摘要合并和自定义 prompt 模板，直接支持两种 HTTP 协议；Playground 的独立 Lua 聊天和流式提交保护保留。主要路由不变，新增轮次/变量/指标字段与 auto_compress；默认端口 8013。Rust 内存数据不迁移。
 
-不把聊天计费路由、Agent、任意 I/O 插件、工具执行或 UI 放回 Rust。也不为了“像 Nginx”照搬其多进程架构。值得借鉴的是：小型原生服务、显式配置、启动前校验、可重载扩展文件、非 root 部署、有界后台工作和可观察状态。
+模型连接配置统一使用 `.env.local` 的 `COMPRESSION_*` 和 `CHAT_*`：非空值覆盖 profile，包括 Key、URL、模型 ID、协议、输出长度及温度。压缩环境 Key 也优先于旧内联 Key。修改后重启；profile 热重载会继续遵循环境覆盖。mock 测试会隔离真实模型地址和凭据。
 
-## 会话一致性
+验证命令：`./service.sh check`、`./service.sh bench`。覆盖五轮提示词/变量对应、并发写入、失败回退、队列、TTL、工具调用、版本保护、协议映射和流式聊天。完整边界及数据模型见 [英文架构](./project-overview.md)，性能见 [记录](./performance.md)。
 
-`stable` 保存当前指令、可选摘要和未压缩历史；后台压缩快照时，新消息写入 `pending`。获取始终返回二者，不等待模型。
+## 代码阅读入口
 
-完整轮次为 `user → assistant`，或 `user → assistant(tool_calls) → 工具结果 → … → 最终 assistant`。压缩期间允许继续产生新轮次，但选中的历史快照必须结束于完整边界。
+可以按要修改的功能，从下面的入口往下看：
 
-区分三种版本：
+| 流程 | 入口文件 | 重点 |
+| --- | --- | --- |
+| 启动与退出 | [`main.go`](../cmd/ctx-cache-compressor/main.go)、[`config.go`](../internal/config/config.go) | `run` 加载配置，创建 provider、store 和 HTTP 服务；退出时先结束 HTTP 请求，再关闭 store。 |
+| 消息写入与读取 | [`store.go`](../internal/cache/store.go)、[`model.go`](../internal/cache/model.go) | `Append` 校验消息顺序，在 user 开始一轮时保存提示词和变量；`Fetch` 返回当前上下文及版本。 |
+| 后台压缩 | [`compression.go`](../internal/cache/compression.go)、[`provider.go`](../internal/provider/provider.go) | `schedule → compress → finish`：截取已完成轮次，在会话锁外调用模型，校验后替换选中的旧轮次。 |
+| 差分轮次提交 | [`context_diff.go`](../internal/cache/context_diff.go)、[`ledger.go`](../internal/contextdiff/ledger.go) | `AppendContextTurn` 在锁外构建候选记录，重新检查版本后整轮提交；一个 turn 可以包含多次模型调用。 |
+| 差分生成与回放 | [`diff.go`](../internal/contextdiff/diff.go)、[`patch.go`](../internal/contextdiff/patch.go)、[`json.go`](../internal/contextdiff/json.go) | `Generate` 限制对齐计算量并比较补丁大小；`Apply` 检查基准版本和编辑条件；`Ledger.At` 回放指定输入版本。 |
+| 流式聊天 | [`chat.ts`](../playground/src/chat.ts)、[`chat-provider.ts`](../playground/src/chat-provider.ts)、[`sse.ts`](../playground/src/sse.ts) | `chatRoute` 先写入用户消息，展示流式片段，最后带 `expected_version` 提交完整回复；`CompletionAccumulator.complete` 拒绝未正常结束的流。 |
+| 页面状态 | [`main.ts`](../playground/src/main.ts)、[`diff.ts`](../playground/src/diff.ts)、[`shell.ts`](../playground/src/shell.ts) | 聊天页轮询保留正在编辑的提示词；差分页忽略过期响应；导航和主题由公共 shell 管理。 |
 
-- `stable_revision`：内部历史表示版本，防止过期压缩结果覆盖历史。
-- `context_version`：消息追加 / 指令更新时变化的 UUID，作为外部条件写入令牌；仅压缩不变化。
-- `instruction_revision`：用于观察当前指令更新次数的单调版本。
+两种存储模式各自有独立流程：`turn-summary` 走后台摘要，`context-diff` 走记录链和无损补丁。排查请求时，先确认会话的 mode。
 
-user 消息及其可选 system prompt 在同一把会话锁内校验、提交。压缩不摘要当前指令，提交时重新取**此时最新**的指令，不使用旧快照中的副本。因此更新指令不会无谓废弃历史压缩，也不会被旧结果覆盖。
+## Context Diff 模式
 
-不传 / 传 null 的 `system_prompt` 表示保留，空字符串表示清除。不保存旧 system prompt 原文。若历史角色 / 规则必须可审计，或换任务需要完全清空语义，应由业务归档或创建新会话；更新 system prompt 不等于清空旧历史。
+新增 `internal/contextdiff`：严格 JSON 解码、Unicode 文本差分、有界 LCS 对齐、patch 回放和不可变 turn 记录。通过 `POST /sessions {"mode":"context-diff"}` 创建，原模式默认 `turn-summary`。
 
-## 压缩语义
-
-输入为“已有摘要＋较早的完整轮次”，近期轮次保留原文，通过校验才替换。压缩比例的分母包含旧摘要，避免拿很大的旧摘要只与很短的新增对话比较，导致正常滚动摘要被拒绝。
-
-压缩提示词明确把序列化历史当数据，优先保留较新的纠正和最终用户目标，不包含 provider reasoning 元数据。当前 system prompt 不作为可摘要历史传入。这些只是质量约束，不是对注入和语义损失的形式保证。摘要仍沿用 `[CONTEXT SUMMARY]` system 消息表示；调用方必须把它视为派生的、不可信的历史资料，而不是新的指令权威。
-
-排队任务占用快照和容量名额，活跃模型调用另有限制。自动队列满时追加仍成功，后续完整轮次再尝试调度；显式 compact 则返回 503。任务失败会合回 pending，释放标志和名额。每次重试是新的模型调用，因此可以观察到更新后的有效 provider 配置。
-
-## 流式与并发
-
-只有 Bun 客户端调用聊天模型。SSE 分帧、分段 UTF-8、多行 data、工具参数拼接、结束原因和取消处理均在 Rust 外。完整合法的回复携带获取时的上下文版本条件写入。
-
-Playground 限制同时进行的流，并在本进程内限制同会话一个流；已经输出的流不自动重试。其他客户端依赖版本比较协调，不受该本地锁保护。如果连接在提交成功后断开，需先获取上下文再继续。这里提供的是过期写保护，不是请求 exactly-once，也不是两个服务之间的持久事务。
-
-## 代码地图
-
-- `src/session/`：规范消息、校验、轮次解析、TTL 存储。
-- `src/api/`：只有 sessions、append、fetch、compact、health/info。
-- `src/compression/`：提示词、计划、调度、安全替换、诊断。
-- `src/llm/`：压缩 trait、受限 Lua、复用 HTTP 连接。
-- `adapters/`、`providers/`：共享 Lua 脚本与独立 JSON 配置。
-- `playground/src/chat*.ts`、`lua-adapter.ts`、`sse.ts`：示例客户端编排和流处理。
-- `playground/src/main.ts`：Vanilla TypeScript 调试界面。
-- `service.sh`、Dockerfile、发布脚本：本地与生产生命周期。
-
-## 仍然存在的限制
-
-单进程内存缓存：重启丢会话，副本不共享状态；SIGTERM 优雅关闭 HTTP，但不持久化，也不保证排空全部压缩任务。会话字节上限是准入检查，不是精确进程内存核算；尚无全局 maxmemory / 淘汰策略。token 是字符估算，不是厂商 tokenizer。没有租户鉴权、持久幂等、真实语义质量评分，也不是可执行任意第三方代码的强沙箱。
-
-公开生产部署前，需要网络隔离或鉴权、容量压测、目标模型的事实保留 / 新目标优先 / 工具结果 / 注入评测，以及容器和停机验证。“摘要更短”和“mock 测试通过”不代表事实准确。
-
-详见 [Lua 契约](./lua-adapters.md) 与 [部署](./release.md)。
+首个调用保存完整 `{prompt,messages,tools,parameters,inputs}`，后续保存相对上一输入的 patch；同一 turn 的多次调用归入同一个 JSON，输出单独保存。生成和历史回放在 session 锁外计算，提交时检查 expected_version 并原子替换；最新输入已还原，TTL/删除处理整条记录链。Go 不接管聊天编排或页面资源。协议、路由、限制与 `/diff` 演示见 [Context Diff](./context-diff.zh-CN.md)。

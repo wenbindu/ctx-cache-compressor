@@ -27,6 +27,7 @@ export async function* readSse(body: ReadableStream<Uint8Array>, limit = 2 * 102
       if (size > limit) throw new Error("stream exceeds byte limit");
       const text = decoder.decode(chunk.value, { stream: !chunk.done });
       for (const char of text) {
+        // Carry CR across chunks so a split CRLF does not become two line endings.
         if (cr && char === "\n") { cr = false; continue; }
         cr = false;
         if (++frameSize > frameLimit) throw new Error("SSE frame exceeds limit");

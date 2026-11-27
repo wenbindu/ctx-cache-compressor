@@ -1,10 +1,11 @@
 import app from "./index.html";
+import diffApp from "./diff.html";
 import { chatRoute, playgroundConfig } from "./chat";
 
 const hostname = Bun.env.PLAYGROUND_HOST?.trim() || "127.0.0.1";
 const port = parsePort(Bun.env.PLAYGROUND_PORT, 3000);
-const rustBaseUrl = normalizeBaseUrl(
-  Bun.env.RUST_BASE_URL?.trim() || "http://127.0.0.1:8080",
+const coreBaseUrl = normalizeBaseUrl(
+  (Bun.env.CORE_BASE_URL || Bun.env.RUST_BASE_URL)?.trim() || "http://127.0.0.1:8013",
 );
 
 const server = Bun.serve({
@@ -14,8 +15,9 @@ const server = Bun.serve({
   routes: {
     "/": app,
     "/compressor": app,
+    "/diff": diffApp,
     "/playground/health": () =>
-      Response.json({ status: "ok", rust_base_url: rustBaseUrl }),
+      Response.json({ status: "ok", core_base_url: coreBaseUrl }),
   },
   async fetch(request) {
     const url = new URL(request.url);
@@ -23,8 +25,8 @@ const server = Bun.serve({
     const origin = request.headers.get("origin");
     if (origin && origin !== url.origin) return Response.json({ error: "cross-origin request rejected" }, { status: 403 });
     try {
-      if (url.pathname === "/playground/config" && request.method === "GET") return await playgroundConfig(rustBaseUrl);
-      if (url.pathname === "/playground/chat" && request.method === "POST") return await chatRoute(request, rustBaseUrl);
+      if (url.pathname === "/playground/config" && request.method === "GET") return await playgroundConfig(coreBaseUrl);
+      if (url.pathname === "/playground/chat" && request.method === "POST") return await chatRoute(request, coreBaseUrl);
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : "request failed" }, { status: 400 });
     }
@@ -37,7 +39,7 @@ const server = Bun.serve({
     headers.delete("host");
 
     try {
-      return await fetch(`${rustBaseUrl}${url.pathname}${url.search}`, {
+      return await fetch(`${coreBaseUrl}${url.pathname}${url.search}`, {
         method: request.method,
         headers,
         body: request.method === "GET" || request.method === "HEAD"
@@ -49,7 +51,7 @@ const server = Bun.serve({
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return Response.json(
-        { error: `Rust service unavailable: ${message}` },
+        { error: `Go service unavailable: ${message}` },
         { status: 502 },
       );
     }
@@ -60,7 +62,7 @@ console.log(
   JSON.stringify({
     service: "ctx-cache-playground",
     address: server.url.href,
-    rust_base_url: rustBaseUrl,
+    core_base_url: coreBaseUrl,
   }),
 );
 

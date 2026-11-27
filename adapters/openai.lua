@@ -1,4 +1,4 @@
--- Adapter ABI v1. Pure Lua 5.3; shared by the Rust compressor and Bun Playground.
+-- Adapter ABI v1. Pure Lua 5.3; used by Bun Playground chat.
 local M = { api_version = 1 }
 local function optional(value)
     if value ~= json_null then return value end

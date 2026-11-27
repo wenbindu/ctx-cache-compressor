@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>上下文差分 · ctx-cache-compressor</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./diff.ts"></script>
+  </head>
+  <body>
+    <main class="container-fluid app-container py-3">
+      <div class="page-toolbar">
+        <h1>上下文差分</h1>
+        <div class="d-flex gap-2 flex-wrap">
+          <button id="run" class="btn btn-sm btn-outline-secondary">载入示例</button>
+          <button id="step" class="btn btn-sm btn-outline-secondary">追加一轮</button>
+          <button id="verify" class="btn btn-sm btn-primary" disabled>校验回放</button>
+          <button id="export" class="btn btn-sm btn-outline-secondary" disabled>导出 JSONL</button>
+        </div>
+      </div>
+      <div id="status" class="alert alert-secondary py-2" role="status" aria-live="polite" hidden></div>
+      <div class="app-workspace">
+        <aside class="sidebar">
+          <section class="card">
+            <div class="card-header"><h2>轮次</h2></div>
+            <div id="timeline" class="list-group list-group-flush"><div class="empty-state">暂无数据</div></div>
+            <div class="card-footer text-body-secondary font-monospace" id="sessionLabel">—</div>
+          </section>
+        </aside>
+        <div class="workspace-content">
+          <section class="card detail">
+            <div class="card-header">
+              <div><h2 id="title">输入详情</h2><span id="revisionLabel" class="text-body-secondary"></span></div>
+              <div id="callButtons" class="btn-group btn-group-sm" role="group" aria-label="请求"></div>
+            </div>
+            <dl class="stats-row" aria-label="输入差分统计">
+              <div><dt>轮次 / 请求</dt><dd id="counts">0 / 0</dd></div>
+              <div><dt>输入原文</dt><dd id="fullBytes">—</dd></div>
+              <div><dt title="仅统计输入快照和补丁，不含回复、元数据或缓存">快照 / 补丁</dt><dd id="patchBytes">—</dd></div>
+              <div><dt>减少比例</dt><dd id="saved">—</dd></div>
+              <div><dt>耗时</dt><dd id="duration">—</dd></div>
+            </dl>
+            <div class="nav nav-tabs px-3 pt-2" role="tablist" aria-label="上下文视图">
+              <button class="nav-link active" id="tab-changes" role="tab" aria-selected="true" aria-controls="view" data-tab="changes">变化对照</button>
+              <button class="nav-link" id="tab-patch" role="tab" aria-selected="false" aria-controls="view" tabindex="-1" data-tab="patch">本轮 JSON</button>
+              <button class="nav-link" id="tab-context" role="tab" aria-selected="false" aria-controls="view" tabindex="-1" data-tab="context">完整输入</button>
+              <button class="nav-link" id="tab-chat" role="tab" aria-selected="false" aria-controls="view" tabindex="-1" data-tab="chat">对话与工具</button>
+            </div>
+            <div id="view" class="card-body" role="tabpanel" aria-labelledby="tab-changes" tabindex="0"><p class="empty-state">暂无数据</p></div>
+          </section>
+          <details class="card editor">
+            <summary class="card-header">编辑下一轮</summary>
+            <div class="card-body">
+              <label class="form-label" for="editor">calls JSON</label>
+              <textarea class="form-control form-control-sm font-monospace mb-3" id="editor" rows="16" spellcheck="false"></textarea>
+              <div class="d-flex gap-2 flex-wrap">
+                <button id="prepare" class="btn btn-sm btn-outline-secondary" disabled>填入最新输入</button>
+                <button id="append" class="btn btn-sm btn-primary" disabled>保存</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

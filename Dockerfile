@@ -1,36 +1,22 @@
 # syntax=docker/dockerfile:1.7
-
-FROM rust:1-slim-bookworm AS builder
-
+FROM golang:1.24-bookworm AS builder
 WORKDIR /app
-
-COPY Cargo.toml Cargo.lock ./
-COPY src ./src
-COPY adapters/openai.lua adapters/anthropic.lua ./adapters/
-
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/app/target \
-    cargo build --release --locked --bin ctx-cache-compressor \
-    && cp /app/target/release/ctx-cache-compressor /tmp/ctx-cache-compressor
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /ctx-cache-compressor ./cmd/ctx-cache-compressor
 
 FROM debian:bookworm-slim
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --no-create-home --uid 10001 --shell /usr/sbin/nologin ctx
-
 WORKDIR /app
-
-COPY --from=builder /tmp/ctx-cache-compressor /usr/local/bin/ctx-cache-compressor
+COPY --from=builder /ctx-cache-compressor /usr/local/bin/ctx-cache-compressor
 COPY providers/compression.example.json /etc/ctx-cache/providers/compression.json
-COPY adapters/openai.lua adapters/anthropic.lua /etc/ctx-cache/adapters/
-
-ENV RUST_LOG=info
-ENV CTX_CACHE_COMPRESSOR__SERVER__PERMISSIVE_CORS=false
+ENV CTX_CACHE_COMPRESSOR__SERVER__HOST=0.0.0.0
+ENV CTX_CACHE_COMPRESSOR__SERVER__PORT=8013
 ENV CTX_CACHE_COMPRESSOR__COMPRESSION__PROVIDER_FILE=/etc/ctx-cache/providers/compression.json
-EXPOSE 8080
-
+EXPOSE 8013
 USER ctx
-
 CMD ["ctx-cache-compressor"]

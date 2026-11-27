@@ -1,0 +1,431 @@
+[
+  {
+    "revision": 1,
+    "context": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "面向8岁孩子，使用简短、友善的中文。"
+        },
+        {
+          "role": "system",
+          "content": "你是语文老师。"
+        },
+        {
+          "role": "system",
+          "content": "解释诗句时可以使用比喻。"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "床前明月光，是不是李白想家啦？"
+        }
+      ],
+      "tools": [],
+      "parameters": {
+        "model": "fixture-model",
+        "temperature": 0.5,
+        "tool_choice": "none"
+      },
+      "inputs": {
+        "variables": {
+          "年龄": 8,
+          "课程": "语文"
+        }
+      }
+    }
+  },
+  {
+    "revision": 2,
+    "context": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "面向8岁孩子，使用简短、友善的中文。"
+        },
+        {
+          "role": "system",
+          "content": "你是历史老师。"
+        },
+        {
+          "role": "system",
+          "content": "回答历史问题时区分史实与想象；需要核实时调用 lookup_history。"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "床前明月光，是不是李白想家啦？"
+        },
+        {
+          "role": "assistant",
+          "content": "对呀，看到月亮，就想起家了。"
+        },
+        {
+          "role": "user",
+          "content": "那他是唐朝人吧？认识杜甫吗？"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup_history",
+            "description": "查询历史人物与事件的参考资料。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "topic": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "topic"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "parameters": {
+        "model": "fixture-model",
+        "temperature": 0.5,
+        "tool_choice": "auto"
+      },
+      "inputs": {
+        "variables": {
+          "年龄": 8,
+          "课程": "历史"
+        }
+      }
+    }
+  },
+  {
+    "revision": 3,
+    "context": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "面向8岁孩子，使用简短、友善的中文。"
+        },
+        {
+          "role": "system",
+          "content": "你是历史老师。"
+        },
+        {
+          "role": "system",
+          "content": "回答历史问题时区分史实与想象；需要核实时调用 lookup_history。"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "床前明月光，是不是李白想家啦？"
+        },
+        {
+          "role": "assistant",
+          "content": "对呀，看到月亮，就想起家了。"
+        },
+        {
+          "role": "user",
+          "content": "那他是唐朝人吧？认识杜甫吗？"
+        },
+        {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "history-call-1",
+              "type": "function",
+              "function": {
+                "name": "lookup_history",
+                "arguments": "{\"topic\":\"李白与杜甫是否相识\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "模拟工具结果：李白是唐代诗人，与杜甫相识，曾共同游历。",
+          "tool_call_id": "history-call-1",
+          "name": "lookup_history"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup_history",
+            "description": "查询历史人物与事件的参考资料。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "topic": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "topic"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "parameters": {
+        "model": "fixture-model",
+        "temperature": 0.5,
+        "tool_choice": "none"
+      },
+      "inputs": {
+        "variables": {
+          "年龄": 8,
+          "课程": "历史"
+        }
+      }
+    }
+  },
+  {
+    "revision": 4,
+    "context": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "面向8岁孩子，使用简短、友善的中文。"
+        },
+        {
+          "role": "system",
+          "content": "你是数学老师。"
+        },
+        {
+          "role": "system",
+          "content": "学生提交答案前，不要直接给最终答案。"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "床前明月光，是不是李白想家啦？"
+        },
+        {
+          "role": "assistant",
+          "content": "对呀，看到月亮，就想起家了。"
+        },
+        {
+          "role": "user",
+          "content": "那他是唐朝人吧？认识杜甫吗？"
+        },
+        {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "history-call-1",
+              "type": "function",
+              "function": {
+                "name": "lookup_history",
+                "arguments": "{\"topic\":\"李白与杜甫是否相识\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "模拟工具结果：李白是唐代诗人，与杜甫相识，曾共同游历。",
+          "tool_call_id": "history-call-1",
+          "name": "lookup_history"
+        },
+        {
+          "role": "assistant",
+          "content": "是呀，他们认识，还一起出游过。"
+        },
+        {
+          "role": "user",
+          "content": "先帮我看看，12 除以 3 怎么算呀？"
+        }
+      ],
+      "tools": [],
+      "parameters": {
+        "model": "fixture-model",
+        "temperature": 0.2,
+        "tool_choice": "none"
+      },
+      "inputs": {
+        "variables": {
+          "年龄": 8,
+          "课程": "数学",
+          "模式": "提示"
+        }
+      }
+    }
+  },
+  {
+    "revision": 5,
+    "context": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "面向8岁孩子，使用简短、友善的中文。"
+        },
+        {
+          "role": "system",
+          "content": "你是数学老师。"
+        },
+        {
+          "role": "system",
+          "content": "学生提交答案后，可以确认最终答案。"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "床前明月光，是不是李白想家啦？"
+        },
+        {
+          "role": "assistant",
+          "content": "对呀，看到月亮，就想起家了。"
+        },
+        {
+          "role": "user",
+          "content": "那他是唐朝人吧？认识杜甫吗？"
+        },
+        {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "history-call-1",
+              "type": "function",
+              "function": {
+                "name": "lookup_history",
+                "arguments": "{\"topic\":\"李白与杜甫是否相识\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "模拟工具结果：李白是唐代诗人，与杜甫相识，曾共同游历。",
+          "tool_call_id": "history-call-1",
+          "name": "lookup_history"
+        },
+        {
+          "role": "assistant",
+          "content": "是呀，他们认识，还一起出游过。"
+        },
+        {
+          "role": "user",
+          "content": "先帮我看看，12 除以 3 怎么算呀？"
+        },
+        {
+          "role": "assistant",
+          "content": "想想把 12 颗糖平均分给 3 个人，可以怎么分？"
+        },
+        {
+          "role": "user",
+          "content": "每个人 4 颗？我算对没～"
+        }
+      ],
+      "tools": [],
+      "parameters": {
+        "model": "fixture-model",
+        "temperature": 0.2,
+        "tool_choice": "none"
+      },
+      "inputs": {
+        "variables": {
+          "年龄": 8,
+          "课程": "数学",
+          "模式": "核对"
+        }
+      }
+    }
+  },
+  {
+    "revision": 6,
+    "context": {
+      "prompt": [
+        {
+          "role": "system",
+          "content": "面向8岁孩子，使用简短、友善的中文。"
+        },
+        {
+          "role": "system",
+          "content": "你是语文老师。"
+        },
+        {
+          "role": "system",
+          "content": "解释诗句时可以使用比喻。"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "床前明月光，是不是李白想家啦？"
+        },
+        {
+          "role": "assistant",
+          "content": "对呀，看到月亮，就想起家了。"
+        },
+        {
+          "role": "user",
+          "content": "那他是唐朝人吧？认识杜甫吗？"
+        },
+        {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "history-call-1",
+              "type": "function",
+              "function": {
+                "name": "lookup_history",
+                "arguments": "{\"topic\":\"李白与杜甫是否相识\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "模拟工具结果：李白是唐代诗人，与杜甫相识，曾共同游历。",
+          "tool_call_id": "history-call-1",
+          "name": "lookup_history"
+        },
+        {
+          "role": "assistant",
+          "content": "是呀，他们认识，还一起出游过。"
+        },
+        {
+          "role": "user",
+          "content": "先帮我看看，12 除以 3 怎么算呀？"
+        },
+        {
+          "role": "assistant",
+          "content": "想想把 12 颗糖平均分给 3 个人，可以怎么分？"
+        },
+        {
+          "role": "user",
+          "content": "每个人 4 颗？我算对没～"
+        },
+        {
+          "role": "assistant",
+          "content": "对啦，每个人 4 颗。"
+        },
+        {
+          "role": "user",
+          "content": "好啦，接着刚才那首诗讲吧～"
+        }
+      ],
+      "tools": [],
+      "parameters": {
+        "model": "fixture-model",
+        "temperature": 0.5,
+        "tool_choice": "none"
+      },
+      "inputs": {
+        "variables": {
+          "年龄": 8,
+          "课程": "语文",
+          "进度": "下一句"
+        }
+      }
+    }
+  }
+]

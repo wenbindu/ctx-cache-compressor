@@ -1,34 +1,39 @@
-# Lua provider adapters (ABI v1)
+# Providers: native Go compression and Lua Playground chat
 
-Both Rust compression and Bun Playground chat execute Lua 5.3 adapters from [adapters/](../adapters/). Rust uses `mlua` with a vendored Lua runtime; the standalone Bun binary embeds `fengari`. Neither requires a system Lua executable.
+Go compression uses native `openai` / `anthropic` HTTP transports. Playground chat retains the Lua ABI below. There is no Lua VM in the Go service.
 
-中文要点：两个模型有独立 profile / key，但共享脚本契约；Lua 只转换数据，宿主负责网络和安全提交。动态替换文件不需要重新编译 Rust。
+## Environment settings (recommended)
 
-## Profile and ownership
+Configure model connections in `.env.local`, loaded by `service.sh`:
+
+| Setting suffix | Go compression | Playground chat |
+| --- | --- | --- |
+| API key | `COMPRESSION_API_KEY` | `CHAT_API_KEY` |
+| API base URL | `COMPRESSION_BASE_URL` | `CHAT_BASE_URL` |
+| Model ID | `COMPRESSION_MODEL` | `CHAT_MODEL` |
+| Protocol/adapter | `COMPRESSION_ADAPTER` | `CHAT_ADAPTER` |
+| Maximum output tokens | `COMPRESSION_MAX_TOKENS` | `CHAT_MAX_TOKENS` |
+| Temperature | `COMPRESSION_TEMPERATURE` | `CHAT_TEMPERATURE` |
+
+Nonempty values override profile settings; blank or absent values inherit. Token limits must be positive integers; temperature must be finite and between 0 and 2 (including zero). Go accepts native `openai` / `anthropic`; Playground also accepts chat Lua paths. The effective settings are validated and pinned for one invocation. An explicitly configured API key replaces the profile's credential reference; without it, credential files/references continue to work. No credentials cross between chat and compression. No selected compression profile means legacy `[llm]` defaults, still overridden by the same `COMPRESSION_*` variables. `OPENAI_API_KEY` is only a final legacy fallback.
+
+Restart after editing `.env.local`; changing a file does not change a running process's environment. Docker Compose requires `--env-file .env.local` to use this file and forwards compression variables only. JSON profiles below are optional advanced configuration.
+
+## Compression profile
 
 ```json
-{
-  "adapter": "../adapters/openai.lua",
-  "base_url": "https://api.example.com/v1",
-  "credential_env": "COMPRESSION_API_KEY",
-  "options": {
-    "model": "your-model",
-    "max_output_tokens": 1024,
-    "temperature": 0.3
-  }
-}
+{"adapter":"openai","base_url":"https://api.example.com/v1","credential_env":"COMPRESSION_API_KEY","options":{"model":"your-model","max_output_tokens":2048,"temperature":0.2}}
 ```
 
-Use a separate file with `CHAT_API_KEY` for the Playground. The same provider/model/key **may** be chosen, but there is no implicit coupling.
+Select via `compression.provider_file`. Paths resolve against the config directory. `credential_file` (relative to the profile) is an alternative to `credential_env`; do not set both. Omit both for a local unauthenticated test server. Selected profiles never borrow legacy credentials. Profiles reload for each invocation, with last-valid fallback on invalid edits; one invocation pins a profile. Files are bounded to 64 KiB and credential files to 16 KiB.
 
-- `adapter`: a Lua path relative to this profile, or built-in `openai` / `anthropic`. Built-in names use the binary's embedded version; editing an on-disk script only takes effect when the profile references that path.
-- `base_url`: HTTP(S) origin plus an optional API prefix. OpenAI-compatible adapters append `/chat/completions`; Anthropic appends `/v1/messages`. Avoid duplicate `/v1`. Local HTTP is supported for testing; use HTTPS for remote credentials.
-- `credential_env`: the **name**, not the value, of a variable in the owning process.
-- `credential_file`: alternative to the environment reference; relative to the profile. Omit both for an unauthenticated local upstream. Do not set both. Secret files must remain outside Git/images and be readable only by intended operators.
-- `options`: arbitrary JSON passed to the adapter, with required nonempty `model` and positive integer `max_output_tokens`. Additional options only work if the script maps them.
-- Unknown top-level fields are rejected.
+OpenAI-compatible requests append `/chat/completions`; Anthropic appends `/v1/messages` without duplicating `/v1`. Requests are non-streaming with a fixed structured-summary prompt. OpenAI requires `finish_reason=stop`; Anthropic requires `stop_reason=end_turn`. Truncation, tools, malformed JSON, redirects and oversized responses are rejected. Input contains completed turn snapshots; output must be `{"turns":[{"id":1,"prompt_summary":"...","summary":"..."}]}`. IDs and ordering are validated before replacement; variables are copied by Go. HTTP limits: 4 MiB request, 2 MiB response; retries and timeouts use core config. HTTP 4xx other than 408/429 is not retried. Upstream response bodies and credentials are not included in errors.
 
-Rust selector: `compression.provider_file` in the core config. Relative paths are based on the selected config file's directory (or the working directory for the default config). Bun selector: `PLAYGROUND_CHAT_PROVIDER_FILE`, relative to its process working directory. No compression profile means legacy Rust `[llm]`; no chat profile means Bun's independent `CHAT_BASE_URL` / `CHAT_MODEL` / `CHAT_API_KEY` fallback.
+The standard legacy paths `../adapters/openai.lua` and `../adapters/anthropic.lua` are accepted as protocol aliases. Custom Lua scripts and custom compression templates are no longer supported on the compression side. The old `[llm]` config remains a native OpenAI-compatible fallback if no profile is selected.
+
+## Playground Lua profile
+
+Select `PLAYGROUND_CHAT_PROVIDER_FILE`. Use `CHAT_API_KEY` independently. The profile has the same endpoint/options/credential references, but `adapter` may be a Lua script path relative to the profile or built-in `openai` / `anthropic`. The standalone Bun binary embeds Fengari and the supplied adapters. It does not read Go's configuration or credentials. Unknown top-level fields are rejected. Local HTTP works for fixtures; remote deployments should use HTTPS.
 
 ## Adapter module
 
@@ -71,11 +76,11 @@ return M
 
 This is an ABI illustration, not a ready-made adapter for a real API. Copy a supplied adapter and test against recorded/synthetic responses from the intended protocol.
 
-Input is `{messages, stream, tools?}`. Messages are canonical text messages with optional `tool_calls`, `tool_call_id`, `name`, `reasoning_content`. Rust sends only the compression system/user prompt, with `stream=false` and no tools. The Playground uses `stream=true` and may include function tool definitions. Reasoning metadata is preserved for protocol continuation where supported, but excluded from compression prompts.
+Input is `{messages, stream, tools?}`. Messages are canonical text messages with optional `tool_calls`, `tool_call_id`, `name`, `reasoning_content`. The Playground uses `stream=true` and may include function tool definitions. Reasoning metadata is preserved for protocol continuation where supported, but excluded from compression prompts.
 
 Request output is `{path, headers?, auth?, body}`. The host always sends HTTP POST JSON to `base_url + path`, injects the referenced secret into the declared auth header, disallows cross-origin absolute paths and redirects, and checks payload bounds. Lua receives no credential value. Headers must be non-secret literals. A script does not get to choose a new host.
 
-`parse_response` maps the non-streaming JSON response to `{message, finish_reason, usage?}`. Compression accepts only nonempty text with `finish_reason="stop"`. It then applies summary-length and commit checks. Rust creates a fresh VM for response parsing: do not depend on state written by `build_request`.
+`parse_response` maps the non-streaming JSON response to `{message, finish_reason, usage?}`. This non-streaming Lua mapping remains available for adapter contract tests. Go does not invoke this Lua function; its native transport independently validates structured summaries.
 
 ## Streaming contract
 
@@ -105,7 +110,7 @@ Supported adapters cover text and ordinary function tools. Anthropic extended-th
 
 Available: base Lua data operations plus table/string/math/utf8 libraries, `json_decode(text)`, `json_encode(value)`, and `json_null`. JSON null is not Lua nil: use `json_null` when preserving explicit nulls. For an empty JSON array use `json_decode("[]")`; for an empty object use `json_decode("{}")`. Nonempty dense numeric tables become arrays.
 
-Not exposed: file I/O, OS/environment, package imports, debug, dynamic code loading, networking, or JS interop. Scripts are text-only and have roughly one million Lua instructions per function call; Rust additionally caps each VM at 32 MiB. Both hosts cap profile/script files at 64 KiB, credential files at 16 KiB, request JSON at 4 MiB, and model response/stream input at 2 MiB. Bun caps SSE frame size and bridge nesting/output as well.
+Not exposed: file I/O, OS/environment, package imports, debug, dynamic code loading, networking, or JS interop. Scripts are text-only and have roughly one million Lua instructions per function call. The Playground caps profile/script files at 64 KiB, credential files at 16 KiB, request JSON at 4 MiB, and model response/stream input at 2 MiB. Bun caps SSE frame size and bridge nesting/output as well.
 
 These are **operator-installed adapters**, not an untrusted tenant code sandbox. Fengari does not provide a hard per-VM heap ceiling; instruction hooks do not bound all work inside native string/library functions. Do not accept uploaded scripts from API clients. Container/process memory limits and restricted outbound networking remain deployment responsibilities.
 
@@ -115,17 +120,13 @@ Each model invocation reads its selected profile and referenced script. Syntax/c
 
 The selected files are pinned through one request/stream. A queued job reads files when it starts its model attempt; a retry may read newer files. Changes are not an atomic multi-file transaction: publish a versioned script first, then atomically replace the profile pointing to it. Keep the prior version for rollback. No API uploads scripts and no reload endpoint grants configuration write access.
 
-An environment variable is read inside the process; changing a different shell's environment does not rotate a running process's secret. Use a mounted credential file for runtime rotation. Profile/script reload does not reconfigure Rust thresholds, bind addresses, or timeouts.
+An environment variable is read inside the process; changing a different shell's environment does not rotate a running process's secret. Use a mounted credential file for runtime rotation. Profile/script reload does not reconfigure Go thresholds, bind addresses, or timeouts.
 
 ## Validation and acceptance
 
 ```bash
-cargo test --locked
-cargo build --locked --bin ctx-cache-compressor
-(cd playground && bun run check && bun run test && bun run build)
-target/debug/ctx-cache-compressor --config config.example.toml --check-config
+./service.sh check
+./service.sh bench
 ```
 
-The tests cover request/JSON mappings, sandbox/instruction limits, SSE fragmentation, completed and broken streams, tool continuation, conditional writes, changing/clearing system prompts during compression, bounded queues, and last-good reload. HTTP fixtures use local mock models and a real Rust process.
-
-Before using a real model, evaluate representative conversations with repeated goal changes, contradictory old/new facts, long tool results, summary-of-summary drift, malicious historical instructions, and output truncation. Require preservation of current instructions and recent messages, correct latest-goal retention, no invented facts, and no partial-message commits. The current suite verifies contracts and failure safety; it does not establish semantic quality or throughput for a particular provider.
+Tests use local mock models and a real Go process, covering profile reload, request mappings, invalid compression output, SSE fragments, broken/cancelled streams, tool continuation and conditional commit. Evaluate real models separately for preservation of prompt intent, chronological variable changes, decisions, and language. A valid response shape does not prove semantic accuracy.
